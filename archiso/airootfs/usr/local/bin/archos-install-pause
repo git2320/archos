@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+#
+# Run the ArchOS installer and keep the terminal open afterwards so the user
+# can read the result or log location.
+#
+set -uo pipefail
+
+sudo /usr/local/bin/archos-install
+status=$?
+
+printf '\n'
+if (( status == 0 )); then
+  printf 'ArchOS installer finished successfully.\n'
+else
+  printf 'ArchOS installer exited with status %d.\n' "$status"
+  printf 'See /var/log/archos-install.log for details.\n'
+fi
+
+if [[ -t 0 ]]; then
+  read -r -p 'Press Enter to close this window... ' _ || true
+fi
+
+exit "$status"

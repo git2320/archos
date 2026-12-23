@@ -1,0 +1,790 @@
+#!/usr/bin/env bash
+#
+# ArchOS offline installer.
+#
+# Installs ArchOS from the live image to a single disk, completely offline.
+# The user chooses exactly one desktop environment (Xfce or Cinnamon); only
+# that desktop's packages are installed on the target.
+#
+set -Eeuo pipefail
+
+readonly BACKTITLE="ArchOS Installer (offline)"
+readonly LOG_FILE="/var/log/archos-install.log"
+readonly MNT="/mnt"
+readonly REPO_DIR="/opt/archos/repo"
+readonly PKG_DIR="/etc/archos/packages"
+readonly LIVE_DB="/var/lib/pacman/local"
+readonly OFFLINE_PACMAN_CONF="/tmp/archos-offline-pacman.conf"
+
+DIALOG=(dialog --backtitle "$BACKTITLE" --stdout)
+DIALOG_RESULT=""
+
+UEFI=0
+DISK=""
+LIVE_DISK=""
+DE=""
+HOSTNAME_VALUE=""
+USERNAME_VALUE=""
+USER_PASSWORD=""
+LOCALE_VALUE=""
+TIMEZONE_VALUE=""
+ROOT_PART=""
+ESP_PART=""
+FAILURE_SHOWN=0
+DISK_DEVICES=()
+DISK_LABELS=()
+
+# ---------------------------------------------------------------------------
+# Logging, dialogs and cleanup
+# ---------------------------------------------------------------------------
+
+log() {
+  printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG_FILE"
+}
+
+run_logged() {
+  log "+ $*"
+  "$@" >>"$LOG_FILE" 2>&1
+}
+
+dialog_ui() {
+  "${DIALOG[@]}" "$@" || true
+}
+
+confirm() {
+  "${DIALOG[@]}" "$@"
+}
+
+# Run a dialog that produces a result and store it in DIALOG_RESULT.
+# Returns non-zero when the user cancels; callers decide how to handle that.
+ask() {
+  local result
+  if ! result="$("${DIALOG[@]}" "$@")"; then
+    return 1
+  fi
+  DIALOG_RESULT="$result"
+}
+
+info() {
+  dialog --backtitle "$BACKTITLE" --title "Installing ArchOS" --infobox "$1" 10 72
+}
+
+cancel_install() {
+  log "Installation cancelled by the user."
+  exit 0
+}
+
+log_tail() {
+  tail -n 12 "$LOG_FILE" 2>/dev/null || true
+}
+
+fail() {
+  local message="$1"
+  log "ERROR: $message"
+  FAILURE_SHOWN=1
+  dialog --backtitle "$BACKTITLE" --title "Installation failed" --msgbox \
+    "$message\n\nLast log lines:\n$(log_tail)\n\nFull log: $LOG_FILE" 20 76 || true
+  exit 1
+}
+
+cleanup_mounts() {
+  set +e
+  if mountpoint -q "$MNT" 2>/dev/null; then
+    umount -R "$MNT" >>"$LOG_FILE" 2>&1 || umount -lR "$MNT" >>"$LOG_FILE" 2>&1
+  fi
+}
+
+on_exit() {
+  local rc=$?
+  trap - EXIT INT TERM
+  set +e
+  cleanup_mounts
+  if (( rc != 0 && rc != 130 && FAILURE_SHOWN == 0 )) && [[ -t 2 ]] && command -v dialog >/dev/null 2>&1; then
+    dialog --backtitle "$BACKTITLE" --title "Installation failed" --msgbox \
+      "ArchOS could not be installed (exit code $rc).\n\nReview $LOG_FILE, fix the issue, and run the installer again." \
+      12 74 || true
+  fi
+  exit "$rc"
+}
+
+# ---------------------------------------------------------------------------
+# Validation helpers
+# ---------------------------------------------------------------------------
+
+part_path() {
+  local disk="$1" number="$2"
+  if [[ "$disk" =~ [0-9]$ ]]; then
+    printf '%sp%s\n' "$disk" "$number"
+  else
+    printf '%s%s\n' "$disk" "$number"
+  fi
+}
+
+valid_hostname() {
+  [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]
+}
+
+valid_username() {
+  local name="$1"
+  [[ "$name" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || return 1
+  case "$name" in
+    root|daemon|bin|sys|sync|games|man|lp|mail|news|uucp|proxy|www-data|backup|list|irc|gnats|nobody|systemd-*|wheel|audio|video|storage|network|power|rfkill|autologin|lightdm)
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+valid_locale() {
+  local locale="$1"
+  [[ "$locale" =~ ^[A-Za-z0-9_.@-]+$ ]] || return 1
+  if [[ -f /usr/share/i18n/SUPPORTED ]]; then
+    awk -v target="$locale" '$1 == target { found = 1 } END { exit !found }' /usr/share/i18n/SUPPORTED
+  else
+    [[ "$locale" =~ ^[a-z]{2}_[A-Z]{2}\.UTF-8$ || "$locale" == "C.UTF-8" ]]
+  fi
+}
+
+valid_timezone() {
+  local tz="$1"
+  [[ "$tz" =~ ^[A-Za-z0-9_+.-]+(/[A-Za-z0-9_+.-]+)*$ ]] || return 1
+  [[ "$tz" != *..* ]] || return 1
+  [[ -f "/usr/share/zoneinfo/$tz" ]]
+}
+
+require_commands() {
+  local cmd
+  for cmd in awk arch-chroot blkid cp date dialog findmnt genfstab grep lsblk \
+             mkdir mkfs.ext4 mkfs.fat mount mountpoint parted partprobe pacstrap \
+             rm sed sleep sort stat sync tail tr udevadm umount useradd visudo wipefs; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+      fail "Required live-environment tool is missing: $cmd"
+    fi
+  done
+}
+
+# ---------------------------------------------------------------------------
+# Package list helpers
+# ---------------------------------------------------------------------------
+
+read_list() {
+  local file="$1" line
+  [[ -f "$file" ]] || fail "Package list not found: $file"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"
+    line="$(printf '%s' "$line" | tr -d '[:space:]')"
+    if [[ -n "$line" ]]; then
+      printf '%s\n' "$line"
+    fi
+  done <"$file"
+}
+
+# ---------------------------------------------------------------------------
+# Disk selection and partitioning
+# ---------------------------------------------------------------------------
+
+detect_environment() {
+  if [[ -d /sys/firmware/efi ]]; then
+    UEFI=1
+  fi
+
+  if mountpoint -q /run/archiso/bootmnt 2>/dev/null; then
+    local boot_source parent
+    boot_source="$(findmnt -n -o SOURCE --target /run/archiso/bootmnt 2>/dev/null || true)"
+    if [[ -n "$boot_source" ]]; then
+      parent="$(lsblk -no PKNAME "$boot_source" 2>/dev/null | head -n 1 || true)"
+      if [[ -n "$parent" ]]; then
+        LIVE_DISK="/dev/$parent"
+      fi
+    fi
+  fi
+  log "Firmware mode: $([[ "$UEFI" -eq 1 ]] && echo UEFI || echo BIOS); live disk: ${LIVE_DISK:-none}"
+}
+
+collect_disks() {
+  local dev type size model
+  DISK_DEVICES=()
+  DISK_LABELS=()
+  while read -r dev type size; do
+    if [[ "$type" != "disk" ]]; then
+      continue
+    fi
+    case "$dev" in
+      /dev/loop*|/dev/zram*|/dev/ram*|/dev/sr*|/dev/fd*|/dev/md*|/dev/dm-*)
+        continue
+        ;;
+    esac
+    if [[ -n "$LIVE_DISK" && "$dev" == "$LIVE_DISK" ]]; then
+      log "Skipping live boot disk: $dev"
+      continue
+    fi
+    model="$(lsblk -dno MODEL "$dev" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)"
+    DISK_DEVICES+=("$dev")
+    DISK_LABELS+=("$size  ${model:-Disk}")
+  done < <(lsblk -dnpo NAME,TYPE,SIZE)
+
+  if (( ${#DISK_DEVICES[@]} == 0 )); then
+    fail "No installable disk was found. Attach a disk (not the live boot medium) and try again."
+  fi
+}
+
+partition_disk() {
+  local -a children=()
+  local child
+
+  mapfile -t children < <(lsblk -lnpo NAME "$DISK" | tail -n +2)
+  for child in "${children[@]}"; do
+    swapoff "$child" >>"$LOG_FILE" 2>&1 || true
+    umount "$child" >>"$LOG_FILE" 2>&1 || true
+  done
+
+  if mountpoint -q "$MNT"; then
+    fail "$MNT is already a mountpoint. Unmount it and run the installer again."
+  fi
+
+  run_logged wipefs -a "$DISK"
+
+  if (( UEFI )); then
+    if ! run_logged parted -s "$DISK" \
+      mklabel gpt \
+      mkpart ESP fat32 1MiB 1025MiB \
+      set 1 esp on \
+      mkpart root ext4 1025MiB 100%; then
+      fail "Could not create the GPT partition layout on $DISK."
+    fi
+    ESP_PART="$(part_path "$DISK" 1)"
+    ROOT_PART="$(part_path "$DISK" 2)"
+
+    run_logged partprobe "$DISK" || true
+    run_logged udevadm settle --timeout=15 || true
+    if [[ ! -b "$ESP_PART" || ! -b "$ROOT_PART" ]]; then
+      sleep 2
+      run_logged partprobe "$DISK" || true
+      run_logged udevadm settle --timeout=15 || true
+    fi
+    if [[ ! -b "$ESP_PART" || ! -b "$ROOT_PART" ]]; then
+      fail "New partitions ($ESP_PART, $ROOT_PART) did not appear after partitioning."
+    fi
+
+    if ! run_logged mkfs.fat -F 32 -n ESP "$ESP_PART"; then
+      fail "Could not create the FAT32 EFI system partition on $ESP_PART."
+    fi
+  else
+    if ! run_logged parted -s "$DISK" \
+      mklabel msdos \
+      mkpart primary ext4 1MiB 100% \
+      set 1 boot on; then
+      fail "Could not create the MBR partition layout on $DISK."
+    fi
+    ROOT_PART="$(part_path "$DISK" 1)"
+
+    run_logged partprobe "$DISK" || true
+    run_logged udevadm settle --timeout=15 || true
+    if [[ ! -b "$ROOT_PART" ]]; then
+      sleep 2
+      run_logged partprobe "$DISK" || true
+      run_logged udevadm settle --timeout=15 || true
+    fi
+    if [[ ! -b "$ROOT_PART" ]]; then
+      fail "New partition $ROOT_PART did not appear after partitioning."
+    fi
+  fi
+
+  if ! run_logged mkfs.ext4 -F -L ARCHOS_ROOT "$ROOT_PART"; then
+    fail "Could not create the ext4 root filesystem on $ROOT_PART."
+  fi
+
+  if ! run_logged mount "$ROOT_PART" "$MNT"; then
+    fail "Could not mount $ROOT_PART on $MNT."
+  fi
+
+  if (( UEFI )); then
+    run_logged mkdir -p "$MNT/boot"
+    if ! run_logged mount "$ESP_PART" "$MNT/boot"; then
+      fail "Could not mount the EFI system partition on $MNT/boot."
+    fi
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Base system installation
+# ---------------------------------------------------------------------------
+
+write_offline_pacman_conf() {
+  cat >"$OFFLINE_PACMAN_CONF" <<EOF
+[options]
+Architecture = x86_64
+HoldPkg = pacman glibc
+ParallelDownloads = 5
+SigLevel = Optional TrustAll
+LocalFileSigLevel = Optional
+CheckSpace
+
+[archos]
+SigLevel = Optional TrustAll
+Server = file://${REPO_DIR}
+EOF
+}
+
+install_packages() {
+  local -a packages=()
+  local package_count
+
+  mapfile -t packages < <(
+    {
+      read_list "$PKG_DIR/target-common.list"
+      read_list "$PKG_DIR/target-${DE}.list"
+    } | awk 'NF && !seen[$0]++'
+  )
+  package_count="${#packages[@]}"
+  if (( package_count == 0 )); then
+    fail "No packages were selected for installation."
+  fi
+
+  write_offline_pacman_conf
+  log "Installing $package_count target packages for desktop '$DE' from $REPO_DIR"
+  log "Packages: ${packages[*]}"
+
+  if ! pacstrap -C "$OFFLINE_PACMAN_CONF" -M "$MNT" "${packages[@]}" >>"$LOG_FILE" 2>&1; then
+    fail "Package installation failed. The offline repository may be incomplete."
+  fi
+
+  log "Package installation finished."
+}
+
+# Copy linux-zen and linux-firmware* files and pacman database entries from
+# the running live system. These packages are intentionally not duplicated in
+# the offline repository, which keeps the ISO below the release asset limit.
+copy_shared_from_live() {
+  local -a entries=()
+  local desc name entry files path src dst in_files copied=0
+
+  shopt -s nullglob
+  for desc in "$LIVE_DB"/*/desc; do
+    name="$(awk 'found { print; exit } $0 == "%NAME%" { found = 1 }' "$desc")"
+    case "$name" in
+      linux-zen|linux-firmware|linux-firmware-*)
+        entries+=("${desc%/desc}")
+        ;;
+    esac
+  done
+  shopt -u nullglob
+
+  if (( ${#entries[@]} == 0 )); then
+    fail "No linux-zen or linux-firmware packages were found in the live package database."
+  fi
+
+  log "Reusing live packages: ${entries[*]##*/}"
+  for entry in "${entries[@]}"; do
+    files="$entry/files"
+    if [[ ! -f "$files" ]]; then
+      fail "Missing file list in the live package database: $files"
+    fi
+
+    in_files=0
+    while IFS= read -r path || [[ -n "$path" ]]; do
+      if (( in_files == 0 )); then
+        if [[ "$path" == "%FILES%" ]]; then
+          in_files=1
+        fi
+        continue
+      fi
+      if [[ -z "$path" ]]; then
+        continue
+      fi
+
+      src="/$path"
+      dst="$MNT/$path"
+      if [[ -L "$src" ]]; then
+        mkdir -p "$(dirname "$dst")"
+        if ! cp -a --remove-destination "$src" "$dst" >>"$LOG_FILE" 2>&1; then
+          fail "Could not copy live file: $src"
+        fi
+      elif [[ -d "$src" ]]; then
+        mkdir -p "$dst"
+      elif [[ -e "$src" ]]; then
+        mkdir -p "$(dirname "$dst")"
+        if ! cp -a --remove-destination "$src" "$dst" >>"$LOG_FILE" 2>&1; then
+          fail "Could not copy live file: $src"
+        fi
+      else
+        fail "A file listed in $entry/files is missing from the live system: $src"
+      fi
+    done <"$files"
+
+    mkdir -p "$MNT$LIVE_DB"
+    if ! cp -a "$entry" "$MNT$LIVE_DB/" >>"$LOG_FILE" 2>&1; then
+      fail "Could not register live package ${entry##*/} in the target pacman database."
+    fi
+    copied=$((copied + 1))
+  done
+
+  if (( copied == 0 )); then
+    fail "No kernel or firmware packages were copied from the live system."
+  fi
+
+  if ! arch-chroot "$MNT" pacman -Q linux-zen >>"$LOG_FILE" 2>&1; then
+    fail "The linux-zen package was not registered correctly in the target."
+  fi
+  if ! arch-chroot "$MNT" pacman -Q linux-firmware >>"$LOG_FILE" 2>&1; then
+    fail "The linux-firmware package was not registered correctly in the target."
+  fi
+  run_logged sync
+}
+
+# ---------------------------------------------------------------------------
+# Target configuration
+# ---------------------------------------------------------------------------
+
+copy_tuning_configs() {
+  local rel
+  local -a files=(
+    etc/sysctl.d/90-archos-performance.conf
+    etc/systemd/zram-generator.conf
+    etc/systemd/system.conf.d/90-archos-limits.conf
+    etc/systemd/user.conf.d/90-archos-limits.conf
+    etc/tmpfiles.d/90-archos-disable-zswap.conf
+  )
+
+  for rel in "${files[@]}"; do
+    if [[ ! -f "/$rel" ]]; then
+      fail "Tuning file is missing from the live image: /$rel"
+    fi
+    mkdir -p "$MNT/$(dirname "$rel")"
+    if ! cp -a "/$rel" "$MNT/$rel" >>"$LOG_FILE" 2>&1; then
+      fail "Could not copy tuning file /$rel to the target."
+    fi
+  done
+}
+
+configure_system() {
+  local group groups locale_pattern locale_escaped
+
+  # fstab
+  if ! genfstab -U "$MNT" >"$MNT/etc/fstab" 2>>"$LOG_FILE"; then
+    fail "Could not generate /etc/fstab."
+  fi
+  if ! grep -qE '[[:space:]]/[[:space:]]' "$MNT/etc/fstab"; then
+    fail "Generated /etc/fstab does not contain a root filesystem."
+  fi
+
+  # Time and hardware clock
+  run_logged arch-chroot "$MNT" ln -sf "/usr/share/zoneinfo/$TIMEZONE_VALUE" /etc/localtime
+  run_logged arch-chroot "$MNT" hwclock --systohc
+
+  # Hostname and hosts
+  printf '%s\n' "$HOSTNAME_VALUE" >"$MNT/etc/hostname"
+  cat >"$MNT/etc/hosts" <<EOF
+127.0.0.1 localhost
+::1 localhost
+127.0.1.1 ${HOSTNAME_VALUE}.localdomain ${HOSTNAME_VALUE}
+EOF
+
+  # Locale
+  locale_pattern="$(printf '%s' "$LOCALE_VALUE" | sed 's/[.[\*^$()+?{}|]/\\&/g')"
+  if grep -qE "^#${locale_pattern}[[:space:]]" "$MNT/etc/locale.gen"; then
+    locale_escaped="$(printf '%s' "$LOCALE_VALUE" | sed 's/[&/\]/\\&/g')"
+    sed -i -E "s|^#(${locale_pattern}[[:space:]])|\\1|" "$MNT/etc/locale.gen"
+    log "Enabled locale: $locale_escaped"
+  fi
+  if ! run_logged arch-chroot "$MNT" locale-gen; then
+    fail "locale-gen failed for $LOCALE_VALUE."
+  fi
+  printf 'LANG=%s\n' "$LOCALE_VALUE" >"$MNT/etc/locale.conf"
+
+  # User account
+  if ! grep -q '^wheel:' "$MNT/etc/group"; then
+    run_logged arch-chroot "$MNT" groupadd -r wheel
+  fi
+  groups="wheel"
+  for group in network video audio storage power rfkill; do
+    if grep -q "^${group}:" "$MNT/etc/group"; then
+      groups+=",${group}"
+    fi
+  done
+  if ! run_logged arch-chroot "$MNT" useradd -m -U -G "$groups" -s /bin/bash "$USERNAME_VALUE"; then
+    fail "Could not create the user $USERNAME_VALUE."
+  fi
+  if ! printf '%s:%s\n' "$USERNAME_VALUE" "$USER_PASSWORD" | arch-chroot "$MNT" chpasswd >>"$LOG_FILE" 2>&1; then
+    fail "Could not set the password for $USERNAME_VALUE."
+  fi
+  run_logged arch-chroot "$MNT" passwd -l root
+
+  # sudo for the wheel group only
+  cat >"$MNT/etc/sudoers.d/10-wheel" <<'EOF'
+%wheel ALL=(ALL:ALL) ALL
+EOF
+  chmod 0440 "$MNT/etc/sudoers.d/10-wheel"
+  if ! run_logged arch-chroot "$MNT" visudo -cf /etc/sudoers.d/10-wheel; then
+    fail "The generated sudoers rule is invalid."
+  fi
+
+  # LightDM: normal login on the installed system, only the selected desktop
+  mkdir -p "$MNT/etc/lightdm/lightdm.conf.d"
+  cat >"$MNT/etc/lightdm/lightdm.conf.d/50-archos.conf" <<EOF
+[Seat:*]
+greeter-session=lightdm-gtk-greeter
+user-session=${DE}
+EOF
+
+  # Garuda-inspired performance settings
+  copy_tuning_configs
+
+  # Kernel, firmware and initramfs
+  copy_shared_from_live
+  if ! run_logged arch-chroot "$MNT" mkinitcpio -P; then
+    fail "mkinitcpio could not build the target initramfs."
+  fi
+  if [[ ! -s "$MNT/boot/vmlinuz-linux-zen" || ! -s "$MNT/boot/initramfs-linux-zen.img" ]]; then
+    fail "The target /boot is missing the linux-zen kernel or initramfs."
+  fi
+
+  # Services
+  run_logged arch-chroot "$MNT" systemctl enable NetworkManager.service
+  run_logged arch-chroot "$MNT" systemctl enable lightdm.service
+  run_logged arch-chroot "$MNT" systemctl set-default graphical.target
+  if ! run_logged arch-chroot "$MNT" systemctl --global enable pipewire.service pipewire-pulse.service wireplumber.service; then
+    fail "Could not enable the PipeWire user services."
+  fi
+
+  # Clean package caches and the temporary offline sync database
+  find "$MNT/var/cache/pacman/pkg" -mindepth 1 -delete >>"$LOG_FILE" 2>&1 || true
+  rm -f "$MNT/var/lib/pacman/sync/archos."* >>"$LOG_FILE" 2>&1 || true
+}
+
+install_bootloader() {
+  local grub_default="$MNT/etc/default/grub"
+
+  if [[ -f "$grub_default" ]]; then
+    sed -i \
+      -e 's|^GRUB_DISTRIBUTOR=.*|GRUB_DISTRIBUTOR="ArchOS"|' \
+      -e 's|^GRUB_TIMEOUT=.*|GRUB_TIMEOUT=5|' \
+      -e 's|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 quiet"|' \
+      "$grub_default"
+  fi
+
+  if (( UEFI )); then
+    if ! arch-chroot "$MNT" grub-install --target=x86_64-efi --efi-directory=/boot \
+      --bootloader-id=ArchOS --recheck >>"$LOG_FILE" 2>&1; then
+      log "Default UEFI grub-install failed; retrying as removable fallback path."
+      if ! arch-chroot "$MNT" grub-install --target=x86_64-efi --efi-directory=/boot \
+        --bootloader-id=ArchOS --removable --recheck >>"$LOG_FILE" 2>&1; then
+        fail "GRUB UEFI installation failed."
+      fi
+    fi
+  else
+    if ! arch-chroot "$MNT" grub-install --target=i386-pc --recheck "$DISK" >>"$LOG_FILE" 2>&1; then
+      fail "GRUB BIOS installation failed."
+    fi
+  fi
+
+  if ! arch-chroot "$MNT" grub-mkconfig -o /boot/grub/grub.cfg >>"$LOG_FILE" 2>&1; then
+    fail "grub-mkconfig failed."
+  fi
+  if [[ ! -s "$MNT/boot/grub/grub.cfg" ]]; then
+    fail "GRUB configuration was not generated."
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Interactive flow
+# ---------------------------------------------------------------------------
+
+collect_settings() {
+  local -a disk_menu=()
+
+  dialog_ui --title "Welcome" --msgbox \
+    "ArchOS installs completely offline.\n\nBoth Xfce and Cinnamon are available in this live session, but the installer will install only the one desktop environment you choose.\n\nThe selected disk will be erased completely." \
+    14 72
+
+  if ! ask --title "Desktop environment" --default-item xfce --menu \
+    "Choose exactly one desktop environment.\nOnly the selected desktop will be installed:" \
+    13 68 4 \
+    "xfce" "Xfce - lightweight (default)" \
+    "cinnamon" "Cinnamon - full-featured"; then
+    cancel_install
+  fi
+  DE="$DIALOG_RESULT"
+  case "$DE" in
+    xfce|cinnamon) ;;
+    *) fail "Unexpected desktop selection: $DE" ;;
+  esac
+
+  collect_disks
+  local i
+  for i in "${!DISK_DEVICES[@]}"; do
+    disk_menu+=("${DISK_DEVICES[$i]}" "${DISK_LABELS[$i]}")
+  done
+  if ! ask --title "Select disk" --menu \
+    "Choose the disk to erase and install ArchOS on.\nThe live boot medium is not listed." \
+    15 74 6 "${disk_menu[@]}"; then
+    cancel_install
+  fi
+  DISK="$DIALOG_RESULT"
+  local found=0
+  for i in "${!DISK_DEVICES[@]}"; do
+    if [[ "${DISK_DEVICES[$i]}" == "$DISK" ]]; then
+      found=1
+      break
+    fi
+  done
+  if (( found == 0 )); then
+    fail "Unexpected disk selection: $DISK"
+  fi
+
+  while true; do
+    if ! ask --title "Hostname" --inputbox "Hostname (letters, digits and hyphens):" 10 64 "archos"; then
+      cancel_install
+    fi
+    HOSTNAME_VALUE="$DIALOG_RESULT"
+    if valid_hostname "$HOSTNAME_VALUE"; then
+      break
+    fi
+    dialog_ui --title "Invalid hostname" --msgbox \
+      "Use 1-63 letters, digits or hyphens, and do not start or end with a hyphen." 9 68
+  done
+
+  while true; do
+    if ! ask --title "User account" --inputbox "Username for the new account:" 10 64 "archos"; then
+      cancel_install
+    fi
+    USERNAME_VALUE="$DIALOG_RESULT"
+    if valid_username "$USERNAME_VALUE"; then
+      break
+    fi
+    dialog_ui --title "Invalid username" --msgbox \
+      "Use lowercase letters, digits, '_' or '-', starting with a letter or '_'.\nReserved account and group names are not allowed." 10 70
+  done
+
+  local password_first password_second
+  while true; do
+    if ! ask --title "User password" --passwordbox "Enter the password for $USERNAME_VALUE:" 10 64; then
+      cancel_install
+    fi
+    password_first="$DIALOG_RESULT"
+    if [[ -z "$password_first" || "$password_first" == *:* || "$password_first" == *$'\n'* ]]; then
+      dialog_ui --title "Invalid password" --msgbox "The password must not be empty or contain ':'." 9 64
+      continue
+    fi
+    if ! ask --title "User password" --passwordbox "Enter the same password again:" 10 64; then
+      cancel_install
+    fi
+    password_second="$DIALOG_RESULT"
+    if [[ "$password_first" != "$password_second" ]]; then
+      dialog_ui --title "Passwords do not match" --msgbox "The passwords did not match. Try again." 9 64
+      continue
+    fi
+    USER_PASSWORD="$password_first"
+    break
+  done
+
+  while true; do
+    if ! ask --title "Locale" --inputbox \
+      "System locale (for example en_US.UTF-8, en_GB.UTF-8, hi_IN.UTF-8):" 10 70 "en_US.UTF-8"; then
+      cancel_install
+    fi
+    LOCALE_VALUE="$DIALOG_RESULT"
+    if valid_locale "$LOCALE_VALUE"; then
+      break
+    fi
+    dialog_ui --title "Invalid locale" --msgbox \
+      "That locale is not listed in this live image. Try a value such as en_US.UTF-8 or C.UTF-8." 10 70
+  done
+
+  while true; do
+    if ! ask --title "Timezone" --inputbox \
+      "Timezone (for example UTC, Asia/Kolkata, Europe/Berlin):" 10 70 "UTC"; then
+      cancel_install
+    fi
+    TIMEZONE_VALUE="$DIALOG_RESULT"
+    if valid_timezone "$TIMEZONE_VALUE"; then
+      break
+    fi
+    dialog_ui --title "Invalid timezone" --msgbox \
+      "No such timezone in /usr/share/zoneinfo. Try UTC, Asia/Kolkata or Europe/Berlin." 10 70
+  done
+}
+
+show_summary_and_confirm() {
+  local desktop_label="Xfce"
+  local firmware_label="BIOS (MBR)"
+  local layout_label="MBR, one ext4 root partition"
+
+  if [[ "$DE" == "cinnamon" ]]; then
+    desktop_label="Cinnamon"
+  fi
+  if (( UEFI )); then
+    firmware_label="UEFI (GPT)"
+    layout_label="GPT, 1 GiB FAT32 ESP mounted at /boot + ext4 root"
+  fi
+
+  if ! confirm --title "Confirm installation" --defaultno --yesno \
+    "Review the installation settings:\n\nDisk:      $DISK\nFirmware:  $firmware_label\nLayout:    $layout_label\nDesktop:   $desktop_label (only this desktop will be installed)\nKernel:    linux-zen\nHostname:  $HOSTNAME_VALUE\nUser:      $USERNAME_VALUE\nLocale:    $LOCALE_VALUE\nTimezone:  $TIMEZONE_VALUE\n\nWARNING: EVERYTHING ON $DISK WILL BE PERMANENTLY ERASED.\n\nProceed with the installation?" \
+    24 76; then
+    cancel_install
+  fi
+}
+
+run_installation() {
+  info "Partitioning and formatting $DISK...\n\nThis permanently erases the disk."
+  partition_disk
+
+  info "Installing base system and $DE packages from the offline repository...\n\nThis can take several minutes."
+  install_packages
+
+  info "Configuring ArchOS, copying linux-zen and firmware from the live system...\n\nThis can take several minutes."
+  configure_system
+
+  info "Installing the GRUB bootloader..."
+  install_bootloader
+
+  info "Finishing installation..."
+  run_logged sync
+  if ! run_logged umount -R "$MNT"; then
+    fail "Could not unmount $MNT. Close programs using the target disk and try again."
+  fi
+  log "Installation completed successfully."
+}
+
+main() {
+  if (( EUID != 0 )); then
+    printf 'archos-install must be run as root. Use: sudo archos-install\n' >&2
+    exit 1
+  fi
+  if ! command -v dialog >/dev/null 2>&1; then
+    printf 'archos-install requires dialog in the live environment.\n' >&2
+    exit 1
+  fi
+  if [[ ! -t 0 || ! -t 1 || -z "${TERM:-}" ]]; then
+    printf 'archos-install requires an interactive terminal.\n' >&2
+    exit 1
+  fi
+
+  : >"$LOG_FILE"
+  chmod 0600 "$LOG_FILE"
+  trap on_exit EXIT
+  trap 'exit 130' INT TERM
+  log "ArchOS installer started."
+
+  if [[ ! -f "$REPO_DIR/archos.db" ]]; then
+    fail "The offline package repository was not found at $REPO_DIR. Run this installer from a built ArchOS ISO."
+  fi
+  require_commands
+  detect_environment
+  collect_settings
+  show_summary_and_confirm
+  run_installation
+
+  dialog_ui --title "Installation complete" --msgbox \
+    "ArchOS was installed successfully.\n\nDesktop: $([[ "$DE" == "cinnamon" ]] && echo Cinnamon || echo Xfce)\nUser: $USERNAME_VALUE\n\nRemove the installation medium before booting your new system." \
+    13 72
+
+  if confirm --title "Reboot" --yesno "Restart the computer now?" 8 40; then
+    log "Rebooting."
+    sync
+    systemctl reboot || reboot
+  fi
+  exit 0
+}
+
+main "$@"
