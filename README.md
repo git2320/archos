@@ -10,9 +10,15 @@ offline to disk.
 - **Two flavours:** `archos-xfce` and `archos-cinnamon` ISOs, each containing
   only its own desktop packages and offline repository. This leaves room in the
   2 GiB ISO limit for additional default applications.
-- **Default browser:** Brave (`brave-bin` from the AUR) is preinstalled and set
-  as the default browser in both flavours. It is reused from the live root
-  filesystem by the offline installer to avoid duplicating it in the ISO.
+- **Default browser (Xfce flavour):** Brave (`brave-bin` from the AUR) is
+  preinstalled and set as the default browser. Keeping it on the Xfce flavour
+  keeps the Cinnamon ISO below the 2 GiB limit.
+- **Extra tools from Petexy's linexin-repo:** `paru` (AUR helper),
+  `appimagelauncher`, and `libpng12` are built into the local package
+  repository and reused by the offline installer.
+- **Online or offline:** the GTK installer always works completely offline;
+  when internet is available it can optionally install extra applications
+  (`vlc`, `firefox`) on the installed system.
 - **Live environment:** automatic login to the flavour's desktop. The Xfce
   flavour uses Manjaro-style panel, Whisker Menu, keyboard shortcuts, and
   theming.

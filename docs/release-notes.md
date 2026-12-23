@@ -12,7 +12,11 @@ and Brave browser preinstalled.
   - Each flavour installs only its own desktop and offline package repository,
     leaving room for additional default applications under the 2 GiB limit.
 - Brave browser (`brave-bin` from the AUR) is preinstalled and set as the
-  default browser.
+  default browser on the Xfce flavour.
+- `paru`, `appimagelauncher`, and `libpng12` are included from Petexy's
+  `linexin-repo` for AUR and AppImage support.
+- The GTK installer works completely offline and can optionally install
+  online extra packages (`vlc`, `firefox`) when internet is available.
 - GTK4 graphical installer adapted from Linexin Installer and wired to the
   ArchOS offline backend; desktop launchers are trusted automatically. The
   `dialog` installer remains available as `sudo archos-install`.
