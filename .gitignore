@@ -1,0 +1,13 @@
+# Build output
+/work/
+/out/
+*.iso
+*.iso.sha256
+*.img
+
+# Offline repository generated into the archiso profile during a build
+/archiso/airootfs/opt/archos/
+
+# Editor and OS noise
+*~
+.DS_Store
