@@ -14,12 +14,13 @@ permissions:
 
 env:
   ISO_MAX_BYTES: 2147483648
+  FLAVORS: xfce cinnamon
 
 jobs:
   build:
-    name: Build and test ArchOS ISO
+    name: Build and test ArchOS ISOs
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
     container:
       image: archlinux:latest
       options: --privileged
@@ -55,73 +56,85 @@ jobs:
           rm -rf archiso/airootfs/usr/share/archos-installer/__pycache__
           python3 scripts/qemu-smoke.py --help >/dev/null
 
-      - name: Build ISO
+      - name: Build ISOs
         run: |
           set -euo pipefail
-          ./scripts/build.sh
-          # The ISO is self-contained; remove build intermediates to leave
-          # room for the QEMU smoke tests on the runner disk.
-          rm -rf -- work
+          for flavor in $FLAVORS; do
+            ./scripts/build.sh --flavor "$flavor"
+            # Each ISO is self-contained; remove build intermediates before
+            # building the next flavour and running the QEMU smoke tests.
+            rm -rf -- work
+          done
 
-      - name: Verify ISO and checksum
+      - name: Verify ISOs and checksums
         id: iso
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          isos=(out/archos-*-x86_64.iso)
-          shopt -u nullglob
-          if (( ${#isos[@]} != 1 )); then
-            printf 'Expected exactly one ISO, found %d.\n' "${#isos[@]}" >&2
-            exit 1
-          fi
+          for flavor in $FLAVORS; do
+            shopt -s nullglob
+            isos=(out/archos-"$flavor"-*-x86_64.iso)
+            shopt -u nullglob
+            if (( ${#isos[@]} != 1 )); then
+              printf 'Expected exactly one %s ISO, found %d.\n' \
+                "$flavor" "${#isos[@]}" >&2
+              exit 1
+            fi
 
-          iso="${isos[0]}"
-          size="$(stat -c %s "$iso")"
-          printf 'ISO: %s (%s bytes)\n' "$iso" "$size"
-          if (( size >= ISO_MAX_BYTES )); then
-            printf 'ISO is %s bytes, which exceeds the %s byte release limit.\n' \
-              "$size" "$ISO_MAX_BYTES" >&2
-            exit 1
-          fi
+            iso="${isos[0]}"
+            size="$(stat -c %s "$iso")"
+            printf '%s ISO: %s (%s bytes)\n' "$flavor" "$iso" "$size"
+            if (( size >= ISO_MAX_BYTES )); then
+              printf '%s ISO is %s bytes, which exceeds the %s byte release limit.\n' \
+                "$flavor" "$size" "$ISO_MAX_BYTES" >&2
+              exit 1
+            fi
 
-          (
-            cd out
-            sha256sum -c "$(basename "$iso").sha256"
-          )
+            (
+              cd out
+              sha256sum -c "$(basename "$iso").sha256"
+            )
 
-          {
-            printf 'path=%s\n' "$iso"
-            printf 'name=%s\n' "$(basename "$iso")"
-            printf 'size=%s\n' "$size"
-          } >>"$GITHUB_OUTPUT"
+            printf '%s_path=%s\n' "$flavor" "$iso" >>"$GITHUB_OUTPUT"
+            printf '%s_name=%s\n' "$flavor" "$(basename "$iso")" >>"$GITHUB_OUTPUT"
+          done
 
-      - name: Boot-test ISO in QEMU (BIOS)
+      - name: Boot-test Xfce ISO in QEMU (BIOS)
         env:
-          ISO_PATH: ${{ steps.iso.outputs.path }}
-        run: |
-          ./scripts/test-iso.sh "$ISO_PATH" bios
+          ISO_PATH: ${{ steps.iso.outputs.xfce_path }}
+          QEMU_LOG_DIR: out/qemu-xfce
+        run: ./scripts/test-iso.sh "$ISO_PATH" bios
 
-      - name: Boot-test ISO in QEMU (UEFI)
+      - name: Boot-test Xfce ISO in QEMU (UEFI)
         env:
-          ISO_PATH: ${{ steps.iso.outputs.path }}
-        run: |
-          ./scripts/test-iso.sh "$ISO_PATH" uefi
+          ISO_PATH: ${{ steps.iso.outputs.xfce_path }}
+          QEMU_LOG_DIR: out/qemu-xfce
+        run: ./scripts/test-iso.sh "$ISO_PATH" uefi
+
+      - name: Boot-test Cinnamon ISO in QEMU (BIOS)
+        env:
+          ISO_PATH: ${{ steps.iso.outputs.cinnamon_path }}
+          QEMU_LOG_DIR: out/qemu-cinnamon
+        run: ./scripts/test-iso.sh "$ISO_PATH" bios
+
+      - name: Boot-test Cinnamon ISO in QEMU (UEFI)
+        env:
+          ISO_PATH: ${{ steps.iso.outputs.cinnamon_path }}
+          QEMU_LOG_DIR: out/qemu-cinnamon
+        run: ./scripts/test-iso.sh "$ISO_PATH" uefi
 
       - name: Upload QEMU logs
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: qemu-logs
-          path: |
-            out/qemu-live-*.log
-            out/qemu-live-*.stderr.log
+          path: out/qemu-*/qemu-live-*.log*
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: Upload build artifact
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: archos-iso
+          name: archos-isos
           path: |
             out/archos-*-x86_64.iso
             out/archos-*-x86_64.iso.sha256
@@ -135,9 +148,12 @@ jobs:
           set -euo pipefail
           repo="$GITHUB_REPOSITORY"
           tag="$GITHUB_REF_NAME"
-          iso_name="${{ steps.iso.outputs.name }}"
-          iso_path="${{ steps.iso.outputs.path }}"
-          sha_path="${iso_path}.sha256"
+          mapfile -t assets < <(find out -maxdepth 1 -name 'archos-*-x86_64.iso*' | sort)
+          if (( ${#assets[@]} != 4 )); then
+            printf 'Expected 4 release assets (2 ISOs + 2 checksums), found %d.\n' \
+              "${#assets[@]}" >&2
+            exit 1
+          fi
 
           # The build runs as root inside the archlinux container while the
           # workspace checkout may be owned by another uid, which makes the
@@ -145,13 +161,13 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
           if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
-            gh release upload "$tag" "$iso_path" "$sha_path" --clobber --repo "$repo"
+            gh release upload "$tag" "${assets[@]}" --clobber --repo "$repo"
             gh release edit "$tag" \
               --title "ArchOS $tag" \
               --notes-file docs/release-notes.md \
               --repo "$repo"
           else
-            gh release create "$tag" "$iso_path" "$sha_path" \
+            gh release create "$tag" "${assets[@]}" \
               --title "ArchOS $tag" \
               --notes-file docs/release-notes.md \
               --latest \
