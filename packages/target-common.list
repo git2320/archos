@@ -1,0 +1,19 @@
+# Packages installed on every ArchOS target, in both the live image and the
+# offline repository. Kernel and firmware packages live in shared-from-live.list.
+base
+dosfstools
+e2fsprogs
+efibootmgr
+grub
+intel-ucode
+amd-ucode
+mesa
+mkinitcpio
+networkmanager
+pipewire
+pipewire-pulse
+sudo
+ttf-dejavu
+wireplumber
+xorg-server
+zram-generator

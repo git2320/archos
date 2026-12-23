@@ -1,0 +1,6 @@
+# Packages needed only in the live environment, never on the installed target.
+arch-install-scripts
+dialog
+mkinitcpio-archiso
+parted
+syslinux

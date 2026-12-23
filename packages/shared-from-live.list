@@ -1,0 +1,7 @@
+# Packages reused from the live root filesystem by the offline installer.
+# They are installed in the live image but deliberately left out of the
+# offline repository: the installer copies their files and pacman database
+# entries from the running live system, avoiding a second ~500 MiB copy in
+# the ISO. Every matching linux-firmware* package is copied as well.
+linux-zen
+linux-firmware

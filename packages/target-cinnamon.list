@@ -1,0 +1,5 @@
+# Installed only when the user selects Cinnamon.
+cinnamon
+gnome-terminal
+lightdm
+lightdm-gtk-greeter

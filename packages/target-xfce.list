@@ -1,0 +1,18 @@
+# Installed only when the user selects Xfce.
+exo
+garcon
+lightdm
+lightdm-gtk-greeter
+network-manager-applet
+thunar
+thunar-volman
+tumbler
+xfce4-appfinder
+xfce4-panel
+xfce4-power-manager
+xfce4-session
+xfce4-settings
+xfce4-terminal
+xfconf
+xfdesktop
+xfwm4
