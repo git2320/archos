@@ -42,9 +42,13 @@ tar -xzf "$aur_tarball" -C "$CACHE_DIR"
 
 # makepkg 7 refuses to run as root; run it as an unprivileged user with
 # writable cache/output directories.
-chown -R nobody:nobody -- "$REPO_DIR" "$CACHE_DIR"
+build_user="aurbuilder"
+if ! id -u "$build_user" >/dev/null 2>&1; then
+  useradd -m -s /bin/bash "$build_user"
+fi
+chown -R "$build_user:$build_user" -- "$REPO_DIR" "$CACHE_DIR"
 printf 'Building brave-bin from AUR...\n'
-su -s /bin/bash nobody -c \
+su -s /bin/bash "$build_user" -c \
   "cd '$CACHE_DIR/brave-bin' && SRCDEST='$CACHE_DIR/sources' PKGDEST='$REPO_DIR' makepkg --noconfirm --clean"
 
 shopt -s nullglob
