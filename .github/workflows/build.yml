@@ -1,0 +1,111 @@
+name: Build ISO
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  ISO_MAX_BYTES: 2147483648
+
+jobs:
+  build:
+    name: Build ArchOS ISO
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+      options: --privileged
+
+    steps:
+      - name: Prepare container
+        run: |
+          set -euo pipefail
+          pacman -Sy --noconfirm archlinux-keyring
+          pacman -Su --noconfirm --needed git ca-certificates
+          pacman -S --noconfirm --needed archiso shellcheck github-cli
+          pacman -Scc --noconfirm
+          df -h
+
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Lint shell scripts
+        run: |
+          shellcheck -x \
+            scripts/*.sh \
+            archiso/profiledef.sh \
+            archiso/airootfs/usr/local/bin/archos-install \
+            archiso/airootfs/usr/local/bin/archos-install-launcher \
+            archiso/airootfs/usr/local/bin/archos-install-pause
+
+      - name: Build ISO
+        run: |
+          ./scripts/build.sh
+
+      - name: Verify ISO and checksum
+        id: iso
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          isos=(out/archos-*-x86_64.iso)
+          shopt -u nullglob
+          if (( ${#isos[@]} != 1 )); then
+            printf 'Expected exactly one ISO, found %d.\n' "${#isos[@]}" >&2
+            exit 1
+          fi
+
+          iso="${isos[0]}"
+          size="$(stat -c %s "$iso")"
+          printf 'ISO: %s (%s bytes)\n' "$iso" "$size"
+          if (( size >= ISO_MAX_BYTES )); then
+            printf 'ISO is %s bytes, which exceeds the %s byte release limit.\n' \
+              "$size" "$ISO_MAX_BYTES" >&2
+            exit 1
+          fi
+
+          (
+            cd out
+            sha256sum -c "$(basename "$iso").sha256"
+          )
+
+          {
+            printf 'path=%s\n' "$iso"
+            printf 'name=%s\n' "$(basename "$iso")"
+            printf 'size=%s\n' "$size"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: archos-iso
+          path: |
+            out/archos-*-x86_64.iso
+            out/archos-*-x86_64.iso.sha256
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          iso_name="${{ steps.iso.outputs.name }}"
+          iso_path="${{ steps.iso.outputs.path }}"
+          sha_path="${iso_path}.sha256"
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$iso_path" "$sha_path" --clobber
+            gh release edit "$tag" \
+              --title "ArchOS $tag" \
+              --notes-file docs/release-notes.md
+          else
+            gh release create "$tag" "$iso_path" "$sha_path" \
+              --title "ArchOS $tag" \
+              --notes-file docs/release-notes.md \
+              --latest
+          fi
