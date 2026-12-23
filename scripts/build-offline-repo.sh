@@ -54,6 +54,26 @@ mapfile -t target_packages < <(
   done | awk 'NF && !seen[$0]++'
 )
 
+shared_lists=(shared-from-live)
+for file in "$ROOT_DIR"/packages/shared-from-live-*.list; do
+  if [[ -f "$file" ]]; then
+    shared_lists+=("$(basename "$file" .list)")
+  fi
+done
+
+declare -A shared_names=()
+for name in "${shared_lists[@]}"; do
+  if [[ ! -f "$ROOT_DIR/packages/$name.list" ]]; then
+    printf 'Error: missing shared package list: %s\n' "$ROOT_DIR/packages/$name.list" >&2
+    exit 1
+  fi
+  while IFS= read -r pkg; do
+    if [[ -n "$pkg" ]]; then
+      shared_names["$pkg"]=1
+    fi
+  done < <(read_list "$ROOT_DIR/packages/$name.list")
+done
+
 if (( ${#target_packages[@]} == 0 )); then
   printf 'Error: no target packages were found.\n' >&2
   exit 1
@@ -82,24 +102,30 @@ if (( ${#downloaded[@]} == 0 )); then
   exit 1
 fi
 
-# The kernel and firmware are copied from the live rootfs by the installer and
-# must not be duplicated in the offline repository.
-for pkg in "${downloaded[@]}"; do
-  base="${pkg##*/}"
-  case "$base" in
-    linux-zen-*.pkg.tar.zst|linux-firmware-*.pkg.tar.zst)
-      printf 'Error: shared live package unexpectedly resolved into the offline repo: %s\n' "$base" >&2
-      exit 1
-      ;;
-  esac
-done
-
+# Packages listed in shared-from-live*.list are copied from the live rootfs by
+# the installer and must not be duplicated in the offline repository.
 repo_packages=()
 for pkg in "${downloaded[@]}"; do
-  dest="$REPO_DIR/${pkg##*/}"
+  base="${pkg##*/}"
+  pkg_name="$(pacman -Qp "$pkg" 2>/dev/null | awk 'NR == 1 { print $1 }')"
+  if [[ -z "$pkg_name" ]]; then
+    printf 'Error: could not determine package name for %s\n' "$base" >&2
+    exit 1
+  fi
+  if [[ -n "${shared_names[$pkg_name]:-}" || "$pkg_name" == linux-firmware-* ]]; then
+    printf 'Reusing %s from the live root filesystem (not added to offline repo).\n' "$pkg_name"
+    rm -f -- "$pkg"
+    continue
+  fi
+  dest="$REPO_DIR/$base"
   mv -- "$pkg" "$dest"
   repo_packages+=("$dest")
 done
+
+if (( ${#repo_packages[@]} == 0 )); then
+  printf 'Error: no packages were added to the offline repository.\n' >&2
+  exit 1
+fi
 
 printf 'Indexing %d packages into %s...\n' "${#repo_packages[@]}" "$REPO_DIR"
 repo-add --quiet "$REPO_DIR/archos.db.tar.gz" "${repo_packages[@]}"

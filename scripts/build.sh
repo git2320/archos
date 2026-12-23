@@ -42,6 +42,11 @@ cp -a -- "$ROOT_DIR/archiso" "$PROFILE_DIR"
 # run the offline installer. The target manifests themselves are installed into
 # the live rootfs so the installer can read them without network access.
 live_lists=(target-common target-cinnamon target-xfce shared-from-live live-only)
+for file in "$ROOT_DIR"/packages/shared-from-live-*.list; do
+  if [[ -f "$file" ]]; then
+    live_lists+=("$(basename "$file" .list)")
+  fi
+done
 {
   for name in "${live_lists[@]}"; do
     if [[ ! -f "$ROOT_DIR/packages/$name.list" ]]; then
@@ -62,6 +67,12 @@ install -d -m 0755 -- "$PROFILE_DIR/airootfs/etc/archos/packages"
 for name in target-common target-cinnamon target-xfce shared-from-live; do
   install -m 0644 -- "$ROOT_DIR/packages/$name.list" \
     "$PROFILE_DIR/airootfs/etc/archos/packages/$name.list"
+done
+for file in "$ROOT_DIR"/packages/shared-from-live-*.list; do
+  if [[ -f "$file" ]]; then
+    install -m 0644 -- "$file" \
+      "$PROFILE_DIR/airootfs/etc/archos/packages/${file##*/}"
+  fi
 done
 
 "$ROOT_DIR/scripts/build-offline-repo.sh" "$OFFLINE_REPO_DIR" "$WORK_DIR/offline-cache"
