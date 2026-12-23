@@ -56,7 +56,13 @@ jobs:
           rm -rf archiso/airootfs/usr/share/archos-installer/__pycache__
           python3 scripts/qemu-smoke.py --help >/dev/null
 
+      - name: Build AUR packages
+        run: |
+          ./scripts/build-aur-repo.sh /tmp/archos-aur-repo /tmp/archos-aur-cache
+
       - name: Build ISOs
+        env:
+          ARCHOS_AUR_REPO: /tmp/archos-aur-repo
         run: |
           set -euo pipefail
           for flavor in $FLAVORS; do

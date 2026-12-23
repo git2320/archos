@@ -54,6 +54,25 @@ rm -f -- "$OUT_DIR"/archos-"$FLAVOR"-*.iso "$OUT_DIR"/archos-"$FLAVOR"-*.iso.sha
 
 cp -a -- "$ROOT_DIR/archiso" "$PROFILE_DIR"
 
+# AUR-only applications (Brave) are provided by a local repository built from
+# upstream PKGBUILDs so the live ISO and offline installer stay reproducible.
+if [[ -z "${ARCHOS_AUR_REPO:-}" ]]; then
+  aur_repo_dir="$WORK_DIR/aur-repo"
+  "$ROOT_DIR/scripts/build-aur-repo.sh" \
+    "$aur_repo_dir" "${ARCHOS_AUR_CACHE:-/tmp/archos-aur-cache}"
+  ARCHOS_AUR_REPO="$aur_repo_dir"
+fi
+if [[ ! -f "$ARCHOS_AUR_REPO/archos-aur.db.tar.gz" ]]; then
+  printf 'Error: AUR repository database not found in %s.\n' "$ARCHOS_AUR_REPO" >&2
+  exit 1
+fi
+cat >>"$PROFILE_DIR/pacman.conf" <<EOF
+
+[archos-aur]
+SigLevel = Optional TrustAll
+Server = file://$ARCHOS_AUR_REPO
+EOF
+
 # Each flavour installs only its own desktop in both the live rootfs and the
 # offline repository, leaving room for additional default applications.
 live_lists=(target-common "target-$FLAVOR" shared-from-live live-only)
