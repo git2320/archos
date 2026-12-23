@@ -3,5 +3,8 @@
 # offline repository: the installer copies their files and pacman database
 # entries from the running live system, avoiding a second ~500 MiB copy in
 # the ISO. Every matching linux-firmware* package is copied as well.
+# Desktop-specific shared packages live in shared-from-live-<desktop>.list.
+llvm-libs
+libedit
 linux-zen
 linux-firmware

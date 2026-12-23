@@ -1,0 +1,23 @@
+# Cinnamon-only packages reused from the live root filesystem by the offline
+# installer. They are installed in the live image but deliberately left out of
+# the offline repository, where the installer only copies them when the user
+# chooses Cinnamon. Keeping them out of the repository avoids duplicating
+# ~150 MiB of already-compressed package archives in the ISO.
+gnome-backgrounds
+papirus-icon-theme
+webkit2gtk-4.1
+js140
+cinnamon-translations
+# Dependencies reachable only through webkit2gtk-4.1 above. They must also be
+# copied from the live rootfs because pacman treats already-installed shared
+# packages as leaves and does not pull their dependencies again.
+enchant
+gnu-free-fonts
+harfbuzz-icu
+hidapi
+hyphen
+libmanette
+librice
+libxslt
+woff2
+xdg-dbus-proxy
