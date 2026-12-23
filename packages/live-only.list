@@ -3,4 +3,5 @@ arch-install-scripts
 dialog
 mkinitcpio-archiso
 parted
+pv
 syslinux

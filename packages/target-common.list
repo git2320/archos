@@ -10,10 +10,12 @@ amd-ucode
 mesa
 mkinitcpio
 networkmanager
+os-prober
 pipewire
 pipewire-pulse
 sudo
 ttf-dejavu
 wireplumber
+wireless-regdb
 xorg-server
 zram-generator
