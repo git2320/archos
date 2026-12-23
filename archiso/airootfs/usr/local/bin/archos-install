@@ -357,30 +357,55 @@ install_packages() {
   log "Package installation finished."
 }
 
-# Copy linux-zen and linux-firmware* files and pacman database entries from
-# the running live system. These packages are intentionally not duplicated in
-# the offline repository, which keeps the ISO below the release asset limit.
+# Copy packages listed in shared-from-live.list and the chosen desktop's
+# shared-from-live-<desktop>.list from the running live system, along with
+# their pacman database entries. These packages are intentionally not
+# duplicated in the offline repository, which keeps the ISO below the release
+# asset limit. Copying them before pacstrap lets pacman treat their
+# dependencies as already satisfied and install only the remaining packages
+# from the offline repository.
 copy_shared_from_live() {
-  local -a entries=()
-  local desc name entry files path src dst in_files copied=0
+  local -a lists=("$PKG_DIR/shared-from-live.list" "$PKG_DIR/shared-from-live-${DE}.list") entries=()
+  local -A wanted=() copied_names=()
+  local list name desc entry files path src dst in_files copied=0
+  local db_version="$LIVE_DB/ALPM_DB_VERSION"
+
+  for list in "${lists[@]}"; do
+    if [[ -f "$list" ]]; then
+      while IFS= read -r name; do
+        if [[ -n "$name" ]]; then
+          wanted["$name"]=1
+        fi
+      done < <(read_list "$list")
+    fi
+  done
+  if (( ${#wanted[@]} == 0 )); then
+    fail "No shared live packages were listed in $PKG_DIR."
+  fi
 
   shopt -s nullglob
   for desc in "$LIVE_DB"/*/desc; do
     name="$(awk 'found { print; exit } $0 == "%NAME%" { found = 1 }' "$desc")"
-    case "$name" in
-      linux-zen|linux-firmware|linux-firmware-*)
-        entries+=("${desc%/desc}")
-        ;;
-    esac
+    if [[ -n "${wanted[$name]:-}" || "$name" == linux-firmware-* ]]; then
+      entries+=("${desc%/desc}")
+    fi
   done
   shopt -u nullglob
 
   if (( ${#entries[@]} == 0 )); then
-    fail "No linux-zen or linux-firmware packages were found in the live package database."
+    fail "No shared live packages were found in the live package database."
+  fi
+
+  mkdir -p "$MNT/etc" "$MNT$LIVE_DB"
+  if [[ -f "$db_version" ]]; then
+    if ! cp -a "$db_version" "$MNT$LIVE_DB/" >>"$LOG_FILE" 2>&1; then
+      fail "Could not initialize the target pacman database version."
+    fi
   fi
 
   log "Reusing live packages: ${entries[*]##*/}"
   for entry in "${entries[@]}"; do
+    name="$(awk 'found { print; exit } $0 == "%NAME%" { found = 1 }' "$entry/desc")"
     files="$entry/files"
     if [[ ! -f "$files" ]]; then
       fail "Missing file list in the live package database: $files"
@@ -421,20 +446,38 @@ copy_shared_from_live() {
     if ! cp -a "$entry" "$MNT$LIVE_DB/" >>"$LOG_FILE" 2>&1; then
       fail "Could not register live package ${entry##*/} in the target pacman database."
     fi
+    copied_names["$name"]=1
     copied=$((copied + 1))
   done
 
   if (( copied == 0 )); then
-    fail "No kernel or firmware packages were copied from the live system."
+    fail "No shared packages were copied from the live system."
   fi
 
-  if ! arch-chroot "$MNT" pacman -Q linux-zen >>"$LOG_FILE" 2>&1; then
-    fail "The linux-zen package was not registered correctly in the target."
-  fi
-  if ! arch-chroot "$MNT" pacman -Q linux-firmware >>"$LOG_FILE" 2>&1; then
-    fail "The linux-firmware package was not registered correctly in the target."
-  fi
+  for name in "${!wanted[@]}"; do
+    if [[ -z "${copied_names[$name]:-}" ]]; then
+      fail "Shared live package is missing from the live package database: $name"
+    fi
+  done
   run_logged sync
+}
+
+# Confirm that the packages reused from the live system are registered in the
+# target after pacstrap finishes. pacman needs them during the transaction, so
+# this also catches any incomplete copy from the live rootfs.
+verify_shared_from_live() {
+  local -a lists=("$PKG_DIR/shared-from-live.list" "$PKG_DIR/shared-from-live-${DE}.list")
+  local list name
+
+  for list in "${lists[@]}"; do
+    if [[ -f "$list" ]]; then
+      while IFS= read -r name; do
+        if [[ -n "$name" ]] && ! arch-chroot "$MNT" pacman -Q "$name" >>"$LOG_FILE" 2>&1; then
+          fail "Shared live package was not registered in the target: $name"
+        fi
+      done < <(read_list "$list")
+    fi
+  done
 }
 
 # The live package database does not contain the kernel image in /boot or the
@@ -594,7 +637,7 @@ EOF
   copy_tuning_configs
 
   # Kernel, firmware and initramfs
-  copy_shared_from_live
+  verify_shared_from_live
   install_kernel_and_initramfs
 
   # Make the target pacman keyring usable for later online updates. The live
@@ -804,10 +847,13 @@ run_installation() {
   info "Partitioning and formatting $DISK...\n\nThis permanently erases the disk."
   partition_disk
 
+  info "Copying shared packages from the live system...\n\nThis can take several minutes."
+  copy_shared_from_live
+
   info "Installing base system and $DE packages from the offline repository...\n\nThis can take several minutes."
   install_packages
 
-  info "Configuring ArchOS, copying linux-zen and firmware from the live system...\n\nThis can take several minutes."
+  info "Configuring ArchOS and building the initramfs...\n\nThis can take several minutes."
   configure_system
 
   info "Installing the GRUB bootloader..."
