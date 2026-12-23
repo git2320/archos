@@ -1,0 +1,19 @@
+
+ArchOS Live (linux-zen)
+=======================
+
+Both desktops are installed in the live session:
+  * Xfce     - default session
+  * Cinnamon - log out of Xfce, choose "Cinnamon" at the LightDM greeter
+
+Live credentials:
+  user: archos
+  password: archos
+  sudo: passwordless for the live user
+
+Install ArchOS offline (UEFI or BIOS):
+  Double-click "Install ArchOS" on the desktop, or run:
+    sudo archos-install
+
+The installer lets you choose exactly one desktop environment, Xfce or Cinnamon.
+The installer uses only the local package repository stored on this ISO.
