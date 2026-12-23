@@ -14,6 +14,7 @@ readonly MNT="/mnt"
 readonly REPO_DIR="/opt/archos/repo"
 readonly PKG_DIR="/etc/archos/packages"
 readonly LIVE_DB="/var/lib/pacman/local"
+readonly LIVE_KERNEL_DIR="/run/archiso/bootmnt/archos/boot/x86_64"
 readonly OFFLINE_PACMAN_CONF="/tmp/archos-offline-pacman.conf"
 
 DIALOG=(dialog --backtitle "$BACKTITLE" --stdout)
@@ -87,6 +88,7 @@ fail() {
   exit 1
 }
 
+# shellcheck disable=SC2329 # Called from on_exit.
 cleanup_mounts() {
   set +e
   if mountpoint -q "$MNT" 2>/dev/null; then
@@ -94,6 +96,7 @@ cleanup_mounts() {
   fi
 }
 
+# shellcheck disable=SC2329 # Installed as the EXIT trap.
 on_exit() {
   local rc=$?
   trap - EXIT INT TERM
@@ -357,7 +360,7 @@ install_packages() {
 # the offline repository, which keeps the ISO below the release asset limit.
 copy_shared_from_live() {
   local -a entries=()
-  local desc name entry files path src dst in_files copied=0
+  local desc name entry files path src dst in_files copied=0 boot_file
 
   shopt -s nullglob
   for desc in "$LIVE_DB"/*/desc; do
@@ -395,7 +398,17 @@ copy_shared_from_live() {
 
       src="/$path"
       dst="$MNT/$path"
-      if [[ -L "$src" ]]; then
+      if [[ "$path" == boot/vmlinuz-* ]]; then
+        boot_file="${path##*/}"
+        src="$LIVE_KERNEL_DIR/$boot_file"
+        if [[ ! -f "$src" ]]; then
+          fail "The live kernel image was not found at $src. Boot the ISO normally and run the installer again."
+        fi
+        mkdir -p "$(dirname "$dst")"
+        if ! cp -a --remove-destination "$src" "$dst" >>"$LOG_FILE" 2>&1; then
+          fail "Could not copy live kernel image: $src"
+        fi
+      elif [[ -L "$src" ]]; then
         mkdir -p "$(dirname "$dst")"
         if ! cp -a --remove-destination "$src" "$dst" >>"$LOG_FILE" 2>&1; then
           fail "Could not copy live file: $src"
@@ -481,6 +494,8 @@ configure_system() {
 EOF
 
   # Locale
+  # SC2016: the single-quoted sed expression is intentionally a regex.
+  # shellcheck disable=SC2016
   locale_pattern="$(printf '%s' "$LOCALE_VALUE" | sed 's/[.[\*^$()+?{}|]/\\&/g')"
   if grep -qE "^#${locale_pattern}[[:space:]]" "$MNT/etc/locale.gen"; then
     locale_escaped="$(printf '%s' "$LOCALE_VALUE" | sed 's/[&/\]/\\&/g')"
@@ -537,6 +552,15 @@ EOF
   fi
   if [[ ! -s "$MNT/boot/vmlinuz-linux-zen" || ! -s "$MNT/boot/initramfs-linux-zen.img" ]]; then
     fail "The target /boot is missing the linux-zen kernel or initramfs."
+  fi
+
+  # Make the target pacman keyring usable for later online updates. The live
+  # image is built without copying the build host's keyring.
+  if [[ ! -s "$MNT/etc/pacman.d/gnupg/trustdb.gpg" ]]; then
+    if ! run_logged arch-chroot "$MNT" pacman-key --init ||
+       ! run_logged arch-chroot "$MNT" pacman-key --populate archlinux; then
+      log "Warning: could not initialize the target pacman keyring; offline install will continue."
+    fi
   fi
 
   # Services
