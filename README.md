@@ -1,16 +1,127 @@
 # ArchOS
 
-ArchOS is a small, offline-installable Arch Linux live ISO built with
-[archiso](https://github.com/archlinux/archiso).
+ArchOS is a minimal Arch Linux live ISO built with
+[archiso](https://github.com/archlinux/archiso). It boots a `linux-zen` live
+environment with both Xfce and Cinnamon, and includes an offline installer that
+installs exactly one chosen desktop environment to disk.
 
-- **Live sessions:** Xfce is the default live session; Cinnamon is installed
-  alongside it and can be selected at the LightDM greeter.
-- **Installer:** a dialog-based offline installer that installs **exactly one**
-  desktop environment, either Xfce or Cinnamon, chosen by the user.
-- **Kernel:** `linux-zen`, with a conservative set of performance settings
-  inspired by Garuda Linux.
-- **Builds:** GitHub Actions builds the ISO and publishes it as a GitHub
-  Release when a `v*` tag is pushed.
+## Highlights
 
-Project documentation, build instructions, and release notes are expanded as
-the profile is implemented.
+- **Live environment:** Xfce is the default session and logs in automatically.
+  Log out to select Cinnamon at the LightDM greeter.
+- **Offline installer:** a `dialog` TUI that partitions a disk, installs the
+  chosen desktop from a local package repository on the ISO, configures GRUB
+  for BIOS or UEFI, and never requires a network connection.
+- **One desktop on the target:** the user chooses Xfce or Cinnamon; only the
+  selected desktop's package set is installed.
+- **Kernel:** `linux-zen` with a conservative subset of Garuda Linux-inspired
+  performance tuning (zram with zstd, swappiness, CFS bandwidth slice, TCP
+  FIN timeout, console log level, NMI watchdog, file descriptor limits, and
+  zswap disabled).
+- **Small image:** `linux-zen` and all `linux-firmware` packages are copied
+  from the live root filesystem by the installer instead of being duplicated
+  in the offline repository.
+
+## Live credentials
+
+| Account | Password | Notes |
+| --- | --- | --- |
+| `archos` | `archos` | Member of `wheel`; passwordless `sudo` in the live session |
+| `root` | *(empty)* | Locked on installed systems |
+
+The installed system has no default password: the installer creates the user
+account and password you choose.
+
+## Installing
+
+1. Boot the ISO on a UEFI or BIOS x86_64 machine.
+2. On the live desktop, open **Install ArchOS** (or run
+   `sudo archos-install` in a terminal).
+3. Choose Xfce or Cinnamon, select the target disk, and fill in the hostname,
+   user, password, locale, and timezone.
+4. Confirm the summary and wait for the installation to finish. The selected
+   disk is erased completely.
+
+Both a local console and a graphical desktop are installed on the target, with
+LightDM starting the desktop you selected. NetworkManager is enabled, so the
+installed system can connect to a network later for package updates.
+
+## Requirements
+
+- x86_64 machine with BIOS or UEFI firmware
+- At least 4 GiB of RAM for the live environment
+- A disk that can be dedicated to the installation (all data on it is erased)
+- For the CI build: GitHub Actions provides the x86_64 environment; local
+  builds require an x86_64 Arch Linux host with root privileges
+
+## Building locally
+
+On an up-to-date x86_64 Arch Linux host:
+
+```bash
+sudo pacman -S --needed archiso git shellcheck
+sudo ./scripts/build.sh
+```
+
+The script:
+
+1. stages the `archiso/` profile into `work/profile`,
+2. generates the live package list from `packages/*.list`,
+3. runs `scripts/build-offline-repo.sh` to download the complete offline
+   dependency closure into `work/profile/airootfs/opt/archos/repo` and index
+   it as `archos.db`,
+4. runs `mkarchiso`, and
+5. writes the ISO and its `.sha256` checksum under `out/`.
+
+## Releases and CI
+
+The workflow in `.github/workflows/build.yml` runs on pushed `v*` tags and on
+manual `workflow_dispatch`. It:
+
+- runs ShellCheck over the shell scripts,
+- builds the ISO in a privileged `archlinux:latest` container with `archiso`,
+- verifies the SHA-256 checksum and rejects ISOs of 2 GiB or larger,
+- uploads the ISO and checksum as a workflow artifact, and
+- on tag builds, creates or updates the GitHub Release with the ISO and
+  checksum attached.
+
+To publish a release:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+## Verifying a release
+
+```bash
+sha256sum -c archos-YYYY.MM.DD-x86_64.iso.sha256
+```
+
+## Project layout
+
+```text
+archiso/                 archiso profile, live root filesystem and boot config
+  airootfs/              live files, users, LightDM config and installer
+  efiboot/               systemd-boot configuration
+  syslinux/              BIOS boot configuration
+packages/                package manifests
+  target-common.list     packages installed for both desktops
+  target-xfce.list       packages installed only for Xfce
+  target-cinnamon.list   packages installed only for Cinnamon
+  shared-from-live.list  packages copied from the live rootfs by the installer
+  live-only.list         packages present only in the live environment
+scripts/
+  build-offline-repo.sh  downloads and indexes the offline target repository
+  build.sh               builds the ISO and checksum
+.github/workflows/       GitHub Actions build and release workflow
+docs/release-notes.md    release notes attached to GitHub Releases
+```
+
+## Limitations
+
+- The installer targets a single disk with a straightforward GPT/UEFI or
+  MBR/BIOS layout. It does not configure encryption, LVM, RAID, or dual boot.
+- Installation itself is completely offline. The target pacman keyring is
+  initialized during installation so standard Arch repositories can be used
+  for online updates once the system has network access.
