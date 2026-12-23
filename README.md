@@ -7,11 +7,16 @@ installs exactly one chosen desktop environment to disk.
 
 ## Highlights
 
-- **Live environment:** Xfce is the default session and logs in automatically.
+- **Live environment:** Xfce is the default session and logs in automatically
+  with Manjaro-style panel, Whisker Menu, keyboard shortcuts, and theming.
   Log out to select Cinnamon at the LightDM greeter.
-- **Offline installer:** a `dialog` TUI that partitions a disk, installs the
-  chosen desktop from a local package repository on the ISO, configures GRUB
-  for BIOS or UEFI, and never requires a network connection.
+- **Offline installer:** a GTK4 installer (adapted from
+  [Linexin Installer](https://github.com/Petexy/linexin-installer), GPL-3.0)
+  backed by the ArchOS offline installer. It collects language, timezone,
+  keyboard, disk, desktop, and user settings, then installs from the local
+  package repository on the ISO without a network connection. The `dialog` TUI
+  remains available as `sudo archos-install` (or
+  `sudo archos-install --config FILE` for non-interactive use).
 - **One desktop on the target:** the user chooses Xfce or Cinnamon; only the
   selected desktop's package set is installed.
 - **Kernel:** `linux-zen` with a conservative subset of Garuda Linux-inspired

@@ -33,8 +33,8 @@ xfce_session_running() { pgrep -u archos -x xfce4-session >/dev/null 2>&1; }
 launcher_trusted() {
   local launcher="/home/archos/Desktop/archos-install.desktop"
   [[ -x "$launcher" ]] || return 1
-  gio info -a metadata::xfce-exe-checksum "$launcher" 2>/dev/null |
-    grep -q 'metadata::xfce-exe-checksum:'
+  grep -q 'metadata::xfce-exe-checksum:' \
+    < <(gio info -a metadata::xfce-exe-checksum "$launcher" 2>/dev/null)
 }
 zram_swap_active() {
   [[ -b /dev/zram0 ]] || return 1
