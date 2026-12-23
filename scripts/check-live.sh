@@ -107,7 +107,8 @@ ok "LightDM live autologin is configured for $FLAVOR"
 
 live_packages=(
   lightdm lightdm-gtk-greeter
-  gtk4 libadwaita python-cairo python-gobject brave-bin
+  gtk4 libadwaita python-cairo python-gobject
+  paru appimagelauncher libpng12
   networkmanager zram-generator
 )
 if [[ "$FLAVOR" == "xfce" ]]; then
@@ -148,10 +149,15 @@ done
 ok "all shared live packages are installed"
 
 for cmd in \
-  arch-chroot brave dialog efibootmgr genfstab grub-install lsblk mkfs.ext4 mkfs.fat \
+  arch-chroot dialog efibootmgr genfstab grub-install lsblk mkfs.ext4 mkfs.fat \
   mkinitcpio parted partprobe pacstrap pv sudo sync udevadm useradd visudo wipefs; do
   command -v "$cmd" >/dev/null 2>&1 || fail "required live command is missing: $cmd"
 done
+if [[ "$FLAVOR" == "xfce" ]]; then
+  command -v brave >/dev/null 2>&1 || fail "Brave browser is missing from the Xfce flavour"
+  [[ -f /home/archos/.config/mimeapps.list ]] ||
+    fail "default browser configuration is missing"
+fi
 ok "offline installer commands are available"
 
 shopt -s nullglob

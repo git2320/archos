@@ -8,6 +8,7 @@ llvm-libs
 libedit
 linux-zen
 linux-firmware
-# Brave browser (AUR brave-bin), built into the live root filesystem and
-# copied to the installed target alongside the other shared packages.
-brave-bin
+# Prebuilt packages from Petexy's linexin-repo, reused on installed targets.
+paru
+appimagelauncher
+libpng12

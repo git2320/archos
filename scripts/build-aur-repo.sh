@@ -28,7 +28,7 @@ mkdir -p -- "$REPO_DIR" "$CACHE_DIR" "$CACHE_DIR/sources"
 # needed; only its runtime dependencies must be present for makepkg's checks.
 pacman -Sy --noconfirm archlinux-keyring >/dev/null
 pacman -S --noconfirm --needed \
-  alsa-lib gtk3 libxss nss ttf-font fakeroot debugedit >/dev/null
+  alsa-lib gtk3 libxss nss ttf-font fakeroot debugedit binutils >/dev/null
 if ! command -v fakeroot >/dev/null 2>&1; then
   printf 'Error: fakeroot is required by makepkg.\n' >&2
   exit 1
@@ -60,5 +60,20 @@ if (( ${#packages[@]} != 1 )); then
   exit 1
 fi
 
+# Useful prebuilt packages from Petexy's linexin-repo (paru AUR helper,
+# AppImage launcher, legacy libpng12) are added to the same local repo.
+petexy_base="https://petexy.github.io/linexin-repo/x86_64"
+petexy_packages=(
+  appimagelauncher-2.2.0-9-x86_64.pkg.tar.zst
+  libpng12-1.2.59-2-x86_64.pkg.tar.zst
+  paru-2.1.0-2-x86_64.pkg.tar.zst
+)
+for pkg_file in "${petexy_packages[@]}"; do
+  if [[ ! -f "$REPO_DIR/$pkg_file" ]]; then
+    curl -fsSL "$petexy_base/$pkg_file" -o "$REPO_DIR/$pkg_file"
+  fi
+  packages+=("$REPO_DIR/$pkg_file")
+done
+
 repo-add --quiet "$REPO_DIR/archos-aur.db.tar.gz" "${packages[@]}"
-printf 'AUR repository is ready at %s (%s)\n' "$REPO_DIR" "${packages[0]##*/}"
+printf 'AUR repository is ready at %s (%d packages)\n' "$REPO_DIR" "${#packages[@]}"
