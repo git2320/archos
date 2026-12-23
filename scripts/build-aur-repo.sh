@@ -28,7 +28,7 @@ mkdir -p -- "$REPO_DIR" "$CACHE_DIR" "$CACHE_DIR/sources"
 # needed; only its runtime dependencies must be present for makepkg's checks.
 pacman -Sy --noconfirm archlinux-keyring >/dev/null
 pacman -S --noconfirm --needed \
-  alsa-lib gtk3 libxss nss ttf-font fakeroot >/dev/null
+  alsa-lib gtk3 libxss nss ttf-font fakeroot debugedit >/dev/null
 if ! command -v fakeroot >/dev/null 2>&1; then
   printf 'Error: fakeroot is required by makepkg.\n' >&2
   exit 1
