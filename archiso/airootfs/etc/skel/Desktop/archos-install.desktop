@@ -2,7 +2,7 @@
 Type=Application
 Name=Install ArchOS
 Comment=Install ArchOS to disk offline
-Exec=/usr/local/bin/archos-install-launcher
+Exec=/usr/share/archos-installer/installer
 Icon=system-software-install
 Terminal=false
 Categories=System;

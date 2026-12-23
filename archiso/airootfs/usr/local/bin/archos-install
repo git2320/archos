@@ -31,6 +31,8 @@ TIMEZONE_VALUE=""
 ROOT_PART=""
 ESP_PART=""
 FAILURE_SHOWN=0
+ARCHOS_CONFIG_MODE=0
+CONFIG_FILE=""
 DISK_DEVICES=()
 DISK_LABELS=()
 
@@ -66,6 +68,10 @@ ask() {
 }
 
 info() {
+  if (( ARCHOS_CONFIG_MODE )); then
+    printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$1"
+    return 0
+  fi
   dialog --backtitle "$BACKTITLE" --title "Installing ArchOS" --infobox "$1" 10 72
 }
 
@@ -82,8 +88,10 @@ fail() {
   local message="$1"
   log "ERROR: $message"
   FAILURE_SHOWN=1
-  dialog --backtitle "$BACKTITLE" --title "Installation failed" --msgbox \
-    "$message\n\nLast log lines:\n$(log_tail)\n\nFull log: $LOG_FILE" 20 76 || true
+  if (( ! ARCHOS_CONFIG_MODE )) && [[ -t 2 ]]; then
+    dialog --backtitle "$BACKTITLE" --title "Installation failed" --msgbox \
+      "$message\n\nLast log lines:\n$(log_tail)\n\nFull log: $LOG_FILE" 20 76 || true
+  fi
   exit 1
 }
 
@@ -867,18 +875,65 @@ run_installation() {
   log "Installation completed successfully."
 }
 
+# Non-interactive settings file used by the GTK installer frontend.
+# Supported keys: DE, DISK, UEFI, HOSTNAME, USERNAME, USER_PASSWORD,
+# LOCALE, TIMEZONE. Shell-quoted values are supported.
+load_config() {
+  local config="$1"
+  [[ -f "$config" ]] || fail "Installer configuration file not found: $config"
+  # shellcheck disable=SC1090
+  source "$config"
+
+  DE="${DE:-}"
+  DISK="${DISK:-}"
+  HOSTNAME_VALUE="${HOSTNAME:-}"
+  USERNAME_VALUE="${USERNAME:-}"
+  USER_PASSWORD="${USER_PASSWORD:-}"
+  LOCALE_VALUE="${LOCALE:-en_US.UTF-8}"
+  TIMEZONE_VALUE="${TIMEZONE:-UTC}"
+  UEFI="${UEFI:-0}"
+
+  case "$DE" in
+    xfce|cinnamon) ;;
+    *) fail "Invalid desktop in installer configuration: $DE" ;;
+  esac
+  [[ -b "$DISK" ]] || fail "Invalid target disk in installer configuration: $DISK"
+  valid_hostname "$HOSTNAME_VALUE" || fail "Invalid hostname in installer configuration: $HOSTNAME_VALUE"
+  [[ "$USERNAME_VALUE" =~ ^[a-z_][a-z0-9_-]*$ ]] ||
+    fail "Invalid username in installer configuration: $USERNAME_VALUE"
+  [[ -n "$USER_PASSWORD" ]] || fail "Missing user password in installer configuration"
+  [[ "$TIMEZONE_VALUE" == /* ]] && TIMEZONE_VALUE="${TIMEZONE_VALUE#/}"
+  [[ -f "/usr/share/zoneinfo/$TIMEZONE_VALUE" ]] ||
+    fail "Invalid timezone in installer configuration: $TIMEZONE_VALUE"
+  case "$UEFI" in
+    0|1) ;;
+    *) fail "Invalid UEFI flag in installer configuration: $UEFI" ;;
+  esac
+  log "Loaded GUI installer configuration for $DE on $DISK (UEFI=$UEFI)."
+}
+
 main() {
   if (( EUID != 0 )); then
     printf 'archos-install must be run as root. Use: sudo archos-install\n' >&2
     exit 1
   fi
-  if ! command -v dialog >/dev/null 2>&1; then
-    printf 'archos-install requires dialog in the live environment.\n' >&2
-    exit 1
+  if (( $# >= 2 )) && [[ "$1" == "--config" ]]; then
+    CONFIG_FILE="$2"
+    ARCHOS_CONFIG_MODE=1
+  elif (( $# > 0 )); then
+    printf 'Usage: archos-install [--config FILE]\n' >&2
+    exit 2
   fi
-  if [[ ! -t 0 || ! -t 1 || -z "${TERM:-}" ]]; then
-    printf 'archos-install requires an interactive terminal.\n' >&2
-    exit 1
+
+  if (( ! ARCHOS_CONFIG_MODE )); then
+    if ! command -v dialog >/dev/null 2>&1; then
+      printf 'archos-install requires dialog in the live environment.\n' >&2
+      exit 1
+    fi
+    if [[ ! -t 0 || ! -t 1 || -z "${TERM:-}" ]]; then
+      printf 'archos-install requires an interactive terminal.\n' >&2
+      exit 1
+    fi
   fi
 
   : >"$LOG_FILE"
@@ -892,6 +947,11 @@ main() {
   fi
   require_commands
   detect_environment
+  if (( ARCHOS_CONFIG_MODE )); then
+    load_config "$CONFIG_FILE"
+    run_installation
+    exit 0
+  fi
   collect_settings
   show_summary_and_confirm
   run_installation

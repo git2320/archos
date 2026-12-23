@@ -1,23 +1,7 @@
 #!/usr/bin/env bash
 #
-# Open the ArchOS installer in a terminal from the live desktop.
+# Launch the graphical ArchOS installer from the live desktop.
 #
 set -Eeuo pipefail
 
-if [[ ! -t 0 || ! -t 1 ]]; then
-  if command -v xfce4-terminal >/dev/null 2>&1; then
-    exec xfce4-terminal \
-      --disable-server \
-      --title="ArchOS Installer" \
-      --geometry=100x32 \
-      --command="/usr/local/bin/archos-install-pause"
-  fi
-  if command -v gnome-terminal >/dev/null 2>&1; then
-    exec gnome-terminal \
-      --title="ArchOS Installer" \
-      --wait \
-      -- /usr/local/bin/archos-install-pause
-  fi
-fi
-
-exec /usr/local/bin/archos-install-pause
+exec /usr/share/archos-installer/installer

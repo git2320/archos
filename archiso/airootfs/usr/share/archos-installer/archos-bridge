@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+#
+# Translate settings collected by the GTK installer frontend into the
+# non-interactive configuration used by the ArchOS offline installer.
+#
+set -Eeuo pipefail
+
+CONFIG_DIR="/tmp/installer_config"
+INSTALL_CONF="/tmp/archos-install.conf"
+
+quote() {
+  printf "'%s'" "${1//\'/\'\\\'\'}"
+}
+
+if (( EUID != 0 )); then
+  printf 'archos-bridge must run as root.\n' >&2
+  exit 1
+fi
+
+de="$(tr -d '[:space:]' <"$CONFIG_DIR/de_selection" 2>/dev/null || true)"
+case "$de" in
+  xfce|cinnamon) ;;
+  *)
+    printf 'Invalid or missing desktop selection: %s\n' "$de" >&2
+    exit 1
+    ;;
+esac
+
+[[ -f "$CONFIG_DIR/archos-user.conf" ]] || {
+  printf 'Missing user configuration file.\n' >&2
+  exit 1
+}
+# shellcheck disable=SC1090,SC1091
+source "$CONFIG_DIR/archos-user.conf"
+
+hostname="${HOSTNAME:-archos}"
+username="${USERNAME:-}"
+user_password="${USER_PASSWORD:-}"
+[[ -n "$username" && -n "$user_password" ]] || {
+  printf 'Missing username or password in user configuration.\n' >&2
+  exit 1
+}
+
+locale="$(tr -d '[:space:]' <"$CONFIG_DIR/locale" 2>/dev/null || true)"
+[[ -n "$locale" ]] || locale="en_US.UTF-8"
+timezone="$(tr -d '[:space:]' <"$CONFIG_DIR/etc/timezone" 2>/dev/null || true)"
+[[ -n "$timezone" ]] || timezone="UTC"
+
+disk="$(tr -d '[:space:]' <"$CONFIG_DIR/target_disk" 2>/dev/null || true)"
+if [[ -z "$disk" ]]; then
+  live_disk=""
+  boot_source="$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null || true)"
+  if [[ -n "$boot_source" ]]; then
+    parent="$(lsblk -no PKNAME "$boot_source" 2>/dev/null | head -n 1 || true)"
+    [[ -n "$parent" ]] && live_disk="/dev/$parent"
+  fi
+  while read -r dev type; do
+    [[ "$type" == "disk" ]] || continue
+    case "$dev" in
+      /dev/loop*|/dev/zram*|/dev/ram*|/dev/sr*|/dev/fd*|/dev/md*|/dev/dm-*) continue ;;
+    esac
+    [[ -n "$live_disk" && "$dev" == "$live_disk" ]] && continue
+    disk="$dev"
+    break
+  done < <(lsblk -dnpo NAME,TYPE)
+fi
+[[ -b "$disk" ]] || {
+  printf 'No installable target disk was found.\n' >&2
+  exit 1
+}
+
+uefi=0
+[[ -d /sys/firmware/efi ]] && uefi=1
+
+{
+  printf 'DE=%s\n' "$(quote "$de")"
+  printf 'DISK=%s\n' "$(quote "$disk")"
+  printf 'UEFI=%s\n' "$uefi"
+  printf 'HOSTNAME=%s\n' "$(quote "$hostname")"
+  printf 'USERNAME=%s\n' "$(quote "$username")"
+  printf 'USER_PASSWORD=%s\n' "$(quote "$user_password")"
+  printf 'LOCALE=%s\n' "$(quote "$locale")"
+  printf 'TIMEZONE=%s\n' "$(quote "$timezone")"
+} >"$INSTALL_CONF"
+chmod 0600 "$INSTALL_CONF"
+
+exec /usr/local/bin/archos-install --config "$INSTALL_CONF"

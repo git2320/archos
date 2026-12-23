@@ -30,6 +30,12 @@ wait_for() {
 lightdm_active() { systemctl is-active --quiet lightdm.service; }
 networkmanager_active() { systemctl is-active --quiet NetworkManager.service; }
 xfce_session_running() { pgrep -u archos -x xfce4-session >/dev/null 2>&1; }
+launcher_trusted() {
+  local launcher="/home/archos/Desktop/archos-install.desktop"
+  [[ -x "$launcher" ]] || return 1
+  gio info -a metadata::xfce-exe-checksum "$launcher" 2>/dev/null |
+    grep -q 'metadata::xfce-exe-checksum:'
+}
 zram_swap_active() {
   [[ -b /dev/zram0 ]] || return 1
   grep -q '^/dev/zram0[[:space:]]' /proc/swaps
@@ -52,6 +58,11 @@ ok "linux-zen is running and installed"
 
 for path in \
   /usr/local/bin/archos-install \
+  /usr/local/bin/archos-trust-launchers \
+  /usr/share/archos-installer/installer \
+  /usr/share/archos-installer/archos-bridge \
+  /etc/xdg/autostart/archos-trust-launchers.desktop \
+  /usr/share/applications/org.archos.Installer.desktop \
   /etc/archos/packages/target-common.list \
   /etc/archos/packages/target-xfce.list \
   /etc/archos/packages/target-cinnamon.list \
@@ -83,6 +94,7 @@ for pkg in \
   lightdm lightdm-gtk-greeter \
   xfce4-session xfce4-panel xfwm4 thunar \
   cinnamon gnome-terminal cinnamon-translations \
+  gtk4 libadwaita python-cairo python-gobject \
   networkmanager zram-generator; do
   pacman -Q "$pkg" >/dev/null 2>&1 || fail "live package is missing: $pkg"
 done
@@ -162,5 +174,7 @@ if ! xfce_session_running; then
   fail "Xfce session is not running"
 fi
 ok "Xfce session is running"
+
+wait_for "desktop installer launcher is trusted" 60 launcher_trusted
 
 ok "all live smoke checks passed"

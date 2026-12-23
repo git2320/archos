@@ -5,3 +5,7 @@ mkinitcpio-archiso
 parted
 pv
 syslinux
+gtk4
+libadwaita
+python-cairo
+python-gobject
