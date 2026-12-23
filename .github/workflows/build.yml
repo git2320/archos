@@ -93,19 +93,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
           tag="$GITHUB_REF_NAME"
           iso_name="${{ steps.iso.outputs.name }}"
           iso_path="${{ steps.iso.outputs.path }}"
           sha_path="${iso_path}.sha256"
 
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "$iso_path" "$sha_path" --clobber
+          # The build runs as root inside the archlinux container while the
+          # workspace checkout may be owned by another uid, which makes the
+          # GitHub CLI refuse to inspect the local git repository.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+          if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+            gh release upload "$tag" "$iso_path" "$sha_path" --clobber --repo "$repo"
             gh release edit "$tag" \
               --title "ArchOS $tag" \
-              --notes-file docs/release-notes.md
+              --notes-file docs/release-notes.md \
+              --repo "$repo"
           else
             gh release create "$tag" "$iso_path" "$sha_path" \
               --title "ArchOS $tag" \
               --notes-file docs/release-notes.md \
-              --latest
+              --latest \
+              --repo "$repo"
           fi
