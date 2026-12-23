@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Install ArchOS
+Comment=Install ArchOS to disk offline
+Exec=/usr/local/bin/archos-install-launcher
+Icon=system-software-install
+Terminal=false
+Categories=System;
+StartupNotify=true

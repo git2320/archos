@@ -1,0 +1,10 @@
+root:x:0:root
+archos:x:1000:
+wheel:x:501:archos
+audio:x:502:archos
+video:x:503:archos
+storage:x:504:archos
+network:x:505:archos
+power:x:506:archos
+rfkill:x:507:archos
+autologin:x:508:archos

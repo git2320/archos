@@ -1,0 +1,2 @@
+# The live environment intentionally has passwordless sudo.
+archos ALL=(ALL:ALL) NOPASSWD: ALL
