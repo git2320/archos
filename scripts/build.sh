@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 #
-# Build the ArchOS live/offline installation ISO.
+# Build an ArchOS live/offline installation ISO for a single desktop flavour.
+#
+# Usage: scripts/build.sh [--flavor xfce|cinnamon]
 #
 # Must run as root on an x86_64 Arch Linux system (or the archlinux container)
 # with the archiso package installed.
@@ -13,6 +15,20 @@ WORK_DIR="${WORK_DIR:-$ROOT_DIR/work}"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/out}"
 PROFILE_DIR="$WORK_DIR/profile"
 OFFLINE_REPO_DIR="$PROFILE_DIR/airootfs/opt/archos/repo"
+
+FLAVOR="${ARCHOS_FLAVOR:-xfce}"
+if (( $# >= 2 )) && [[ "$1" == "--flavor" ]]; then
+  FLAVOR="$2"
+  shift 2
+fi
+case "$FLAVOR" in
+  xfce|cinnamon) ;;
+  *)
+    printf 'Error: unsupported flavour: %s (expected xfce or cinnamon)\n' "$FLAVOR" >&2
+    exit 2
+    ;;
+esac
+export ARCHOS_FLAVOR="$FLAVOR"
 
 if (( EUID != 0 )); then
   printf 'Error: run %s as root (mkarchiso needs root privileges).\n' "$0" >&2
@@ -30,29 +46,29 @@ if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
   SOURCE_DATE_EPOCH="$(git -C "$ROOT_DIR" log -1 --format=%ct 2>/dev/null || date +%s)"
   export SOURCE_DATE_EPOCH
 fi
-printf 'Using SOURCE_DATE_EPOCH=%s\n' "$SOURCE_DATE_EPOCH"
+printf 'Building ArchOS %s with SOURCE_DATE_EPOCH=%s\n' "$FLAVOR" "$SOURCE_DATE_EPOCH"
 
 rm -rf -- "$WORK_DIR"
 mkdir -p -- "$WORK_DIR" "$OUT_DIR"
-rm -f -- "$OUT_DIR"/archos-*.iso "$OUT_DIR"/archos-*.iso.sha256
+rm -f -- "$OUT_DIR"/archos-"$FLAVOR"-*.iso "$OUT_DIR"/archos-"$FLAVOR"-*.iso.sha256
 
 cp -a -- "$ROOT_DIR/archiso" "$PROFILE_DIR"
 
-# The live image contains both desktop environments plus everything needed to
-# run the offline installer. The target manifests themselves are installed into
-# the live rootfs so the installer can read them without network access.
-live_lists=(target-common target-cinnamon target-xfce shared-from-live live-only)
-for file in "$ROOT_DIR"/packages/shared-from-live-*.list; do
-  if [[ -f "$file" ]]; then
-    live_lists+=("$(basename "$file" .list)")
+# Each flavour installs only its own desktop in both the live rootfs and the
+# offline repository, leaving room for additional default applications.
+live_lists=(target-common "target-$FLAVOR" shared-from-live live-only)
+flavor_shared="shared-from-live-$FLAVOR"
+if [[ -f "$ROOT_DIR/packages/$flavor_shared.list" ]]; then
+  live_lists+=("$flavor_shared")
+fi
+for name in "${live_lists[@]}"; do
+  if [[ ! -f "$ROOT_DIR/packages/$name.list" ]]; then
+    printf 'Error: missing package list: %s\n' "$ROOT_DIR/packages/$name.list" >&2
+    exit 1
   fi
 done
 {
   for name in "${live_lists[@]}"; do
-    if [[ ! -f "$ROOT_DIR/packages/$name.list" ]]; then
-      printf 'Error: missing package list: %s\n' "$ROOT_DIR/packages/$name.list" >&2
-      exit 1
-    fi
     awk '!/^[[:space:]]*#/ && NF { line=$0; gsub(/[[:space:]]/, "", line); print line }' \
       "$ROOT_DIR/packages/$name.list"
   done
@@ -64,28 +80,57 @@ if [[ ! -s "$PROFILE_DIR/packages.x86_64" ]]; then
 fi
 
 install -d -m 0755 -- "$PROFILE_DIR/airootfs/etc/archos/packages"
-for name in target-common target-cinnamon target-xfce shared-from-live; do
+for name in target-common "target-$FLAVOR" shared-from-live; do
   install -m 0644 -- "$ROOT_DIR/packages/$name.list" \
     "$PROFILE_DIR/airootfs/etc/archos/packages/$name.list"
 done
-for file in "$ROOT_DIR"/packages/shared-from-live-*.list; do
-  if [[ -f "$file" ]]; then
-    install -m 0644 -- "$file" \
-      "$PROFILE_DIR/airootfs/etc/archos/packages/${file##*/}"
-  fi
-done
+if [[ -f "$ROOT_DIR/packages/$flavor_shared.list" ]]; then
+  install -m 0644 -- "$ROOT_DIR/packages/$flavor_shared.list" \
+    "$PROFILE_DIR/airootfs/etc/archos/packages/$flavor_shared.list"
+fi
+printf '%s\n' "$FLAVOR" >"$PROFILE_DIR/airootfs/etc/archos/flavor"
 
-"$ROOT_DIR/scripts/build-offline-repo.sh" "$OFFLINE_REPO_DIR" "$WORK_DIR/offline-cache"
+# Live LightDM autologin uses the flavour's desktop.
+lightdm_conf="$PROFILE_DIR/airootfs/etc/lightdm/lightdm.conf.d/50-archos-live.conf"
+sed -i \
+  -e "s/^autologin-session=.*/autologin-session=$FLAVOR/" \
+  -e "s/^user-session=.*/user-session=$FLAVOR/" \
+  "$lightdm_conf"
+
+desktop_label="$FLAVOR"
+[[ "$FLAVOR" == "xfce" ]] && desktop_label="Xfce" || desktop_label="Cinnamon"
+cat >"$PROFILE_DIR/airootfs/etc/motd" <<EOF
+
+ArchOS $desktop_label Live (linux-zen)
+======================================
+
+Desktop: $desktop_label (automatic login)
+
+Live credentials:
+  user: archos
+  password: archos
+  sudo: passwordless for the live user
+
+Install ArchOS offline (UEFI or BIOS):
+  Double-click "Install ArchOS" on the desktop, or run:
+    sudo archos-install
+
+The installer uses only the local package repository stored on this ISO.
+EOF
+
+"$ROOT_DIR/scripts/build-offline-repo.sh" --flavor "$FLAVOR" \
+  "$OFFLINE_REPO_DIR" "$WORK_DIR/offline-cache"
 
 printf 'Running mkarchiso...\n'
 mkarchiso -v -w "$WORK_DIR/mkarchiso" -o "$OUT_DIR" "$PROFILE_DIR"
 
 shopt -s nullglob
-isos=("$OUT_DIR"/archos-*-x86_64.iso)
+isos=("$OUT_DIR"/archos-"$FLAVOR"-*-x86_64.iso)
 shopt -u nullglob
 
 if (( ${#isos[@]} != 1 )); then
-  printf 'Error: expected exactly one built ISO in %s, found %d.\n' "$OUT_DIR" "${#isos[@]}" >&2
+  printf 'Error: expected exactly one %s ISO in %s, found %d.\n' \
+    "$FLAVOR" "$OUT_DIR" "${#isos[@]}" >&2
   exit 1
 fi
 

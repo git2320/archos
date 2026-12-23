@@ -18,6 +18,7 @@ if (( EUID != 0 )); then
 fi
 
 de="$(tr -d '[:space:]' <"$CONFIG_DIR/de_selection" 2>/dev/null || true)"
+flavor="$(tr -d '[:space:]' <"/etc/archos/flavor" 2>/dev/null || true)"
 case "$de" in
   xfce|cinnamon) ;;
   *)
@@ -25,6 +26,10 @@ case "$de" in
     exit 1
     ;;
 esac
+if [[ -n "$flavor" && "$de" != "$flavor" ]]; then
+  printf 'Selected desktop %s does not match this %s ISO.\n' "$de" "$flavor" >&2
+  exit 1
+fi
 
 [[ -f "$CONFIG_DIR/archos-user.conf" ]] || {
   printf 'Missing user configuration file.\n' >&2

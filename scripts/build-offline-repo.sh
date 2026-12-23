@@ -6,8 +6,25 @@
 #
 set -Eeuo pipefail
 
+FLAVOR="${ARCHOS_FLAVOR:-}"
+if (( $# > 0 )) && [[ "$1" == --flavor ]]; then
+  if (( $# < 3 || $# > 4 )); then
+    printf 'Usage: %s [--flavor xfce|cinnamon] <repo-dir> [cache-dir]\n' "$0" >&2
+    exit 1
+  fi
+  FLAVOR="$2"
+  shift 2
+fi
+case "$FLAVOR" in
+  ''|xfce|cinnamon) ;;
+  *)
+    printf 'Error: unsupported flavour: %s\n' "$FLAVOR" >&2
+    exit 2
+    ;;
+esac
+
 if (( $# < 1 || $# > 2 )); then
-  printf 'Usage: %s <repo-dir> [cache-dir]\n' "$0" >&2
+  printf 'Usage: %s [--flavor xfce|cinnamon] <repo-dir> [cache-dir]\n' "$0" >&2
   exit 1
 fi
 
@@ -40,7 +57,11 @@ read_list() {
   done <"$file"
 }
 
-list_names=(target-common target-cinnamon target-xfce)
+if [[ -n "$FLAVOR" ]]; then
+  list_names=(target-common "target-$FLAVOR")
+else
+  list_names=(target-common target-cinnamon target-xfce)
+fi
 for name in "${list_names[@]}"; do
   if [[ ! -f "$ROOT_DIR/packages/$name.list" ]]; then
     printf 'Error: missing package list: %s\n' "$ROOT_DIR/packages/$name.list" >&2
@@ -55,11 +76,18 @@ mapfile -t target_packages < <(
 )
 
 shared_lists=(shared-from-live)
-for file in "$ROOT_DIR"/packages/shared-from-live-*.list; do
-  if [[ -f "$file" ]]; then
-    shared_lists+=("$(basename "$file" .list)")
+if [[ -n "$FLAVOR" ]]; then
+  flavor_shared="shared-from-live-$FLAVOR"
+  if [[ -f "$ROOT_DIR/packages/$flavor_shared.list" ]]; then
+    shared_lists+=("$flavor_shared")
   fi
-done
+else
+  for file in "$ROOT_DIR"/packages/shared-from-live-*.list; do
+    if [[ -f "$file" ]]; then
+      shared_lists+=("$(basename "$file" .list)")
+    fi
+  done
+fi
 
 declare -A shared_names=()
 for name in "${shared_lists[@]}"; do

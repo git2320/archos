@@ -67,21 +67,27 @@ class DEPicker(Gtk.Box):
         # Get script directory for icons
         script_dir = os.path.dirname(os.path.abspath(__file__))
         
-        # Define the two ArchOS desktop environments
-        self.options = [
-            {
+        # Each ArchOS ISO ships one desktop flavour; offer only that desktop.
+        try:
+            with open("/etc/archos/flavor") as f:
+                flavor = f.read().strip()
+        except OSError:
+            flavor = "xfce"
+        all_options = {
+            "xfce": {
                 "name": "Xfce",
-                "description": "Lightweight desktop (default)",
-                "icon": "logo.svg",
+                "description": "Lightweight desktop",
+                "icon": "images/logo.svg",
                 "requires_internet": False
             },
-            {
+            "cinnamon": {
                 "name": "Cinnamon",
                 "description": "Full-featured desktop",
-                "icon": "logo.svg",
+                "icon": "images/logo.svg",
                 "requires_internet": False
-            }
-        ]
+            },
+        }
+        self.options = [all_options.get(flavor, all_options["xfce"])]
         
         # Create options container - reduced spacing
         self.options_container = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)

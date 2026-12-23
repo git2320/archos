@@ -29,7 +29,13 @@ wait_for() {
 
 lightdm_active() { systemctl is-active --quiet lightdm.service; }
 networkmanager_active() { systemctl is-active --quiet NetworkManager.service; }
-xfce_session_running() { pgrep -u archos -x xfce4-session >/dev/null 2>&1; }
+desktop_session_running() {
+  if [[ "$FLAVOR" == "xfce" ]]; then
+    pgrep -u archos -x xfce4-session >/dev/null 2>&1
+  else
+    pgrep -u archos -x cinnamon >/dev/null 2>&1
+  fi
+}
 launcher_trusted() {
   local launcher="/home/archos/Desktop/archos-install.desktop"
   [[ -x "$launcher" ]] || return 1
@@ -56,6 +62,14 @@ pacman -Q linux-zen >/dev/null 2>&1 ||
   fail "linux-zen is not registered in the live package database"
 ok "linux-zen is running and installed"
 
+[[ -r /etc/archos/flavor ]] || fail "missing /etc/archos/flavor"
+FLAVOR="$(tr -d '[:space:]' </etc/archos/flavor)"
+case "$FLAVOR" in
+  xfce|cinnamon) ;;
+  *) fail "unexpected live flavour: $FLAVOR" ;;
+esac
+ok "live flavour is $FLAVOR"
+
 for path in \
   /usr/local/bin/archos-install \
   /usr/local/bin/archos-trust-launchers \
@@ -64,17 +78,18 @@ for path in \
   /etc/xdg/autostart/archos-trust-launchers.desktop \
   /usr/share/applications/org.archos.Installer.desktop \
   /etc/archos/packages/target-common.list \
-  /etc/archos/packages/target-xfce.list \
-  /etc/archos/packages/target-cinnamon.list \
+  "/etc/archos/packages/target-$FLAVOR.list" \
   /etc/archos/packages/shared-from-live.list \
-  /etc/archos/packages/shared-from-live-cinnamon.list \
-  /usr/share/xsessions/xfce.desktop \
-  /usr/share/xsessions/cinnamon.desktop \
+  "/usr/share/xsessions/$FLAVOR.desktop" \
   /etc/lightdm/lightdm.conf.d/50-archos-live.conf \
   /opt/archos/repo/archos.db \
   /opt/archos/repo/archos.db.tar.gz; do
   [[ -e "$path" ]] || fail "required live path is missing: $path"
 done
+if [[ "$FLAVOR" == "cinnamon" ]]; then
+  [[ -e /etc/archos/packages/shared-from-live-cinnamon.list ]] ||
+    fail "missing Cinnamon shared live package manifest"
+fi
 sudo -n test -f /etc/sudoers.d/10-archos-live ||
   fail "live sudoers rule is missing"
 sudo -n grep -qx 'archos ALL=(ALL:ALL) NOPASSWD: ALL' /etc/sudoers.d/10-archos-live ||
@@ -86,23 +101,41 @@ ok "archos-install syntax is valid"
 
 grep -q '^autologin-user=archos$' /etc/lightdm/lightdm.conf.d/50-archos-live.conf ||
   fail "LightDM live autologin user is not archos"
-grep -q '^autologin-session=xfce$' /etc/lightdm/lightdm.conf.d/50-archos-live.conf ||
-  fail "LightDM live autologin session is not Xfce"
-ok "LightDM live autologin is configured for Xfce"
+grep -qx "^autologin-session=$FLAVOR\$" /etc/lightdm/lightdm.conf.d/50-archos-live.conf ||
+  fail "LightDM live autologin session is not $FLAVOR"
+ok "LightDM live autologin is configured for $FLAVOR"
 
-for pkg in \
-  lightdm lightdm-gtk-greeter \
-  xfce4-session xfce4-panel xfwm4 thunar \
-  cinnamon gnome-terminal cinnamon-translations \
-  gtk4 libadwaita python-cairo python-gobject \
-  networkmanager zram-generator; do
+live_packages=(
+  lightdm lightdm-gtk-greeter
+  gtk4 libadwaita python-cairo python-gobject
+  networkmanager zram-generator
+)
+if [[ "$FLAVOR" == "xfce" ]]; then
+  live_packages+=(
+    xfce4-session xfce4-panel xfwm4 thunar
+    xfce4-whiskermenu-plugin xfce4-pulseaudio-plugin
+  )
+else
+  live_packages+=(cinnamon gnome-terminal cinnamon-translations)
+fi
+for pkg in "${live_packages[@]}"; do
   pacman -Q "$pkg" >/dev/null 2>&1 || fail "live package is missing: $pkg"
 done
-ok "both desktop environments and live services are installed"
+if [[ "$FLAVOR" == "xfce" ]]; then
+  ! pacman -Q cinnamon >/dev/null 2>&1 ||
+    fail "Cinnamon packages should not be present in the Xfce flavour"
+else
+  ! pacman -Q xfce4-session >/dev/null 2>&1 ||
+    fail "Xfce packages should not be present in the Cinnamon flavour"
+fi
+ok "flavour desktop and live services are installed, other desktop is absent"
 
 declare -A shared_packages=()
-for manifest in /etc/archos/packages/shared-from-live.list \
-  /etc/archos/packages/shared-from-live-cinnamon.list; do
+shared_manifests=(/etc/archos/packages/shared-from-live.list)
+if [[ -f "/etc/archos/packages/shared-from-live-$FLAVOR.list" ]]; then
+  shared_manifests+=("/etc/archos/packages/shared-from-live-$FLAVOR.list")
+fi
+for manifest in "${shared_manifests[@]}"; do
   while IFS= read -r line; do
     pkg="${line%%#*}"
     pkg="${pkg//[[:space:]]/}"
@@ -164,16 +197,16 @@ wait_for "NetworkManager is active" 60 networkmanager_active
 wait_for "LightDM is active" 180 lightdm_active
 
 for ((attempt = 1; attempt <= 180; attempt++)); do
-  if xfce_session_running; then
+  if desktop_session_running; then
     break
   fi
   sleep 1
 done
-if ! xfce_session_running; then
+if ! desktop_session_running; then
   sudo -n journalctl -b -u lightdm --no-pager | tail -n 40 >&2 || true
-  fail "Xfce session is not running"
+  fail "$FLAVOR session is not running"
 fi
-ok "Xfce session is running"
+ok "$FLAVOR session is running"
 
 wait_for "desktop installer launcher is trusted" 60 launcher_trusted
 

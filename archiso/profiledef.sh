@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034
 
-iso_name="archos"
+flavor="${ARCHOS_FLAVOR:-xfce}"
+case "$flavor" in
+  xfce) desktop_name="Xfce" ;;
+  cinnamon) desktop_name="Cinnamon" ;;
+  *) desktop_name="$flavor" ;;
+esac
+
+iso_name="archos-$flavor"
 iso_label="ARCHOS_$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y%m)"
 iso_publisher="ArchOS <https://github.com/git2320/archos>"
-iso_application="ArchOS Live (Xfce and Cinnamon)"
+iso_application="ArchOS $desktop_name Live"
 iso_version="$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y.%m.%d)"
 install_dir="archos"
 bootmodes=('bios.syslinux'

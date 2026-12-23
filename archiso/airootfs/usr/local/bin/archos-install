@@ -718,23 +718,36 @@ install_bootloader() {
 
 collect_settings() {
   local -a disk_menu=()
+  local flavor=""
+  [[ -r /etc/archos/flavor ]] && flavor="$(tr -d '[:space:]' </etc/archos/flavor)"
 
-  dialog_ui --title "Welcome" --msgbox \
-    "ArchOS installs completely offline.\n\nBoth Xfce and Cinnamon are available in this live session, but the installer will install only the one desktop environment you choose.\n\nThe selected disk will be erased completely." \
-    14 72
+  if [[ -n "$flavor" ]]; then
+    DE="$flavor"
+    case "$DE" in
+      xfce|cinnamon) ;;
+      *) fail "Unexpected flavour in /etc/archos/flavor: $DE" ;;
+    esac
+    dialog_ui --title "Welcome" --msgbox \
+      "ArchOS $DE installs completely offline from the packages on this ISO.\n\nThe selected disk will be erased completely." \
+      12 72
+  else
+    dialog_ui --title "Welcome" --msgbox \
+      "ArchOS installs completely offline.\n\nChoose one desktop environment to install on the target system.\n\nThe selected disk will be erased completely." \
+      14 72
 
-  if ! ask --title "Desktop environment" --default-item xfce --menu \
-    "Choose exactly one desktop environment.\nOnly the selected desktop will be installed:" \
-    13 68 4 \
-    "xfce" "Xfce - lightweight (default)" \
-    "cinnamon" "Cinnamon - full-featured"; then
-    cancel_install
+    if ! ask --title "Desktop environment" --default-item xfce --menu \
+      "Choose exactly one desktop environment:" \
+      13 68 4 \
+      "xfce" "Xfce - lightweight (default)" \
+      "cinnamon" "Cinnamon - full-featured"; then
+      cancel_install
+    fi
+    DE="$DIALOG_RESULT"
+    case "$DE" in
+      xfce|cinnamon) ;;
+      *) fail "Unexpected desktop selection: $DE" ;;
+    esac
   fi
-  DE="$DIALOG_RESULT"
-  case "$DE" in
-    xfce|cinnamon) ;;
-    *) fail "Unexpected desktop selection: $DE" ;;
-  esac
 
   collect_disks
   local i
@@ -897,6 +910,12 @@ load_config() {
     xfce|cinnamon) ;;
     *) fail "Invalid desktop in installer configuration: $DE" ;;
   esac
+  if [[ -r /etc/archos/flavor ]]; then
+    local flavor
+    flavor="$(tr -d '[:space:]' </etc/archos/flavor)"
+    [[ "$DE" == "$flavor" ]] ||
+      fail "Desktop $DE does not match this $flavor ISO"
+  fi
   [[ -b "$DISK" ]] || fail "Invalid target disk in installer configuration: $DISK"
   valid_hostname "$HOSTNAME_VALUE" || fail "Invalid hostname in installer configuration: $HOSTNAME_VALUE"
   [[ "$USERNAME_VALUE" =~ ^[a-z_][a-z0-9_-]*$ ]] ||
