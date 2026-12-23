@@ -45,11 +45,14 @@ jobs:
           shellcheck -x \
             scripts/*.sh \
             archiso/profiledef.sh \
-            archiso/airootfs/usr/local/bin/archos-install \
-            archiso/airootfs/usr/local/bin/archos-install-launcher \
-            archiso/airootfs/usr/local/bin/archos-install-pause
+            archiso/airootfs/usr/local/bin/archos-* \
+            archiso/airootfs/usr/share/archos-installer/archos-bridge
           bash -n scripts/check-live.sh scripts/test-iso.sh
-          python3 -m py_compile scripts/qemu-smoke.py
+          python3 -m py_compile \
+            scripts/qemu-smoke.py \
+            archiso/airootfs/usr/share/archos-installer/*.py \
+            archiso/airootfs/usr/share/archos-installer/installer
+          rm -rf archiso/airootfs/usr/share/archos-installer/__pycache__
           python3 scripts/qemu-smoke.py --help >/dev/null
 
       - name: Build ISO
