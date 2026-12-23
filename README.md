@@ -73,17 +73,42 @@ The script:
 4. runs `mkarchiso`, and
 5. writes the ISO and its `.sha256` checksum under `out/`.
 
+## Testing
+
+The QEMU smoke test boots the built ISO, logs in on the serial console as
+`archos`, and checks that:
+
+- the default live session is Xfce via LightDM and Cinnamon is also present,
+- both desktop environments and all shared live packages are installed,
+- the live user has passwordless `sudo` and the live root password is empty,
+- `linux-zen`, zram swap, NetworkManager, and the performance tuning are active,
+- the offline installer commands, package manifests, and indexed offline
+  repository are present and shared packages are not duplicated in the repo.
+
+Run it locally on an x86_64 Arch Linux host with the test dependencies:
+
+```bash
+sudo pacman -S --needed python qemu-base seabios edk2-ovmf
+sudo ./scripts/test-iso.sh out/archos-YYYY.MM.DD-x86_64.iso
+```
+
+Pass `bios` or `uefi` after the ISO path to test a single firmware mode. The
+script uses KVM when `/dev/kvm` is usable and falls back to TCG otherwise, and
+writes serial logs to `out/qemu-live-*.log`.
+
 ## Releases and CI
 
-The workflow in `.github/workflows/build.yml` runs on pushed `v*` tags and on
-manual `workflow_dispatch`. It:
+The workflow in `.github/workflows/build.yml` runs on pushes to `main`, pull
+requests, manual `workflow_dispatch`, and `v*` tags. It:
 
-- runs ShellCheck over the shell scripts,
+- runs ShellCheck and validates the test scripts,
 - builds the ISO in a privileged `archlinux:latest` container with `archiso`,
 - verifies the SHA-256 checksum and rejects ISOs of 2 GiB or larger,
-- uploads the ISO and checksum as a workflow artifact, and
+- boots the ISO in QEMU with both BIOS and UEFI firmware and runs the live
+  smoke checks,
+- uploads the ISO, checksum, and QEMU serial logs as workflow artifacts, and
 - on tag builds, creates or updates the GitHub Release with the ISO and
-  checksum attached.
+  checksum attached only after the boot tests pass.
 
 To publish a release:
 
@@ -115,7 +140,10 @@ packages/                package manifests
 scripts/
   build-offline-repo.sh  downloads and indexes the offline target repository
   build.sh               builds the ISO and checksum
-.github/workflows/       GitHub Actions build and release workflow
+  check-live.sh          live-environment smoke checks run inside the VM
+  qemu-smoke.py          boots the ISO over serial and runs the smoke checks
+  test-iso.sh            BIOS/UEFI QEMU test wrapper
+.github/workflows/       GitHub Actions build, test, and release workflow
 docs/release-notes.md    release notes attached to GitHub Releases
 ```
 
