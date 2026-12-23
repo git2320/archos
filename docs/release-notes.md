@@ -57,8 +57,10 @@ sha256sum -c archos-YYYY.MM.DD-x86_64.iso.sha256
 
 ## Notes
 
-- `linux-zen` and all `linux-firmware` packages are reused from the live root
-  filesystem by the installer rather than duplicated in the offline repository.
+- `linux-zen`, all `linux-firmware` packages, and the largest shared/Cinnamon
+  packages are reused from the live root filesystem by the installer rather
+  than duplicated in the offline repository. The Cinnamon-only set is copied
+  only when Cinnamon is selected, so an Xfce installation stays lean.
 - ISO size is checked during CI and must remain below 2 GiB (GitHub release
   asset limit).
 - The target pacman keyring is initialized during installation so future
