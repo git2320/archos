@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Trust ArchOS Desktop Launchers
+Exec=/usr/local/bin/archos-trust-launchers
+Terminal=false
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true
+NoDisplay=true

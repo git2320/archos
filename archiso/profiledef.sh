@@ -18,6 +18,7 @@ file_permissions=(
   ["/etc/sudoers.d/"]="0:0:750"
   ["/etc/sudoers.d/10-archos-live"]="0:0:440"
   ["/etc/skel/Desktop/archos-install.desktop"]="0:0:755"
+  ["/usr/local/bin/archos-trust-launchers"]="0:0:755"
   ["/usr/local/bin/archos-install"]="0:0:755"
   ["/usr/local/bin/archos-install-launcher"]="0:0:755"
   ["/usr/local/bin/archos-install-pause"]="0:0:755"

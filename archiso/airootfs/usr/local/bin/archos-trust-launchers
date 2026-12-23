@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+#
+# Xfce 4.18+ requires desktop launchers in ~/Desktop to be executable and to
+# carry a gvfs checksum metadata entry before it will launch them without the
+# "Untrusted application launcher" prompt.
+#
+set -Eeuo pipefail
+
+desktop_dir="${XDG_DESKTOP_DIR:-$HOME/Desktop}"
+[[ -d "$desktop_dir" ]] || exit 0
+command -v gio >/dev/null 2>&1 || exit 0
+command -v sha256sum >/dev/null 2>&1 || exit 0
+
+shopt -s nullglob
+for launcher in "$desktop_dir"/*.desktop; do
+  [[ -f "$launcher" ]] || continue
+  chmod +x -- "$launcher"
+  checksum="$(sha256sum -- "$launcher" | awk '{ print $1 }')"
+  gio set -t string "$launcher" metadata::xfce-exe-checksum "$checksum" || true
+done
