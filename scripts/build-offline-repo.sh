@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+#
+# Build a self-contained pacman repository containing the complete dependency
+# closure of the target packages. The package files are placed in <repo-dir>
+# and indexed as archos.db / archos.db.tar.gz for the offline installer.
+#
+set -Eeuo pipefail
+
+if (( $# < 1 || $# > 2 )); then
+  printf 'Usage: %s <repo-dir> [cache-dir]\n' "$0" >&2
+  exit 1
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+REPO_DIR="$1"
+CACHE_DIR="${2:-${TMPDIR:-/tmp}/archos-offline-cache}"
+PACMAN_CONF="/etc/pacman.conf"
+
+if (( EUID != 0 )); then
+  printf 'Error: run %s as root so pacman can use a temporary database.\n' "$0" >&2
+  exit 1
+fi
+
+for cmd in awk mkdir mv pacman repo-add rm; do
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    printf 'Error: required command not found: %s\n' "$cmd" >&2
+    exit 1
+  fi
+done
+
+read_list() {
+  local file="$1" line
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"
+    line="${line//[[:space:]]/}"
+    if [[ -n "$line" ]]; then
+      printf '%s\n' "$line"
+    fi
+  done <"$file"
+}
+
+list_names=(target-common target-cinnamon target-xfce)
+for name in "${list_names[@]}"; do
+  if [[ ! -f "$ROOT_DIR/packages/$name.list" ]]; then
+    printf 'Error: missing package list: %s\n' "$ROOT_DIR/packages/$name.list" >&2
+    exit 1
+  fi
+done
+
+mapfile -t target_packages < <(
+  for name in "${list_names[@]}"; do
+    read_list "$ROOT_DIR/packages/$name.list"
+  done | awk 'NF && !seen[$0]++'
+)
+
+if (( ${#target_packages[@]} == 0 )); then
+  printf 'Error: no target packages were found.\n' >&2
+  exit 1
+fi
+
+rm -rf -- "$CACHE_DIR" "$REPO_DIR"
+mkdir -p -- "$CACHE_DIR/db/sync" "$CACHE_DIR/db/local" "$CACHE_DIR/packages" "$REPO_DIR"
+
+pacman_args=(
+  --config "$PACMAN_CONF"
+  --dbpath "$CACHE_DIR/db"
+  --cachedir "$CACHE_DIR/packages"
+  --noconfirm
+)
+
+printf 'Resolving and downloading the offline target repository...\n'
+pacman "${pacman_args[@]}" -Sy
+pacman "${pacman_args[@]}" -Syw --needed "${target_packages[@]}"
+
+shopt -s nullglob
+downloaded=("$CACHE_DIR/packages"/*.pkg.tar.zst)
+shopt -u nullglob
+
+if (( ${#downloaded[@]} == 0 )); then
+  printf 'Error: pacman did not download any packages.\n' >&2
+  exit 1
+fi
+
+# The kernel and firmware are copied from the live rootfs by the installer and
+# must not be duplicated in the offline repository.
+for pkg in "${downloaded[@]}"; do
+  base="${pkg##*/}"
+  case "$base" in
+    linux-zen-*.pkg.tar.zst|linux-firmware-*.pkg.tar.zst)
+      printf 'Error: shared live package unexpectedly resolved into the offline repo: %s\n' "$base" >&2
+      exit 1
+      ;;
+  esac
+done
+
+repo_packages=()
+for pkg in "${downloaded[@]}"; do
+  dest="$REPO_DIR/${pkg##*/}"
+  mv -- "$pkg" "$dest"
+  repo_packages+=("$dest")
+done
+
+printf 'Indexing %d packages into %s...\n' "${#repo_packages[@]}" "$REPO_DIR"
+repo-add --quiet "$REPO_DIR/archos.db.tar.gz" "${repo_packages[@]}"
+
+if [[ ! -e "$REPO_DIR/archos.db" ]]; then
+  printf 'Error: repo-add did not create the archos.db symlink.\n' >&2
+  exit 1
+fi
+
+rm -rf -- "$CACHE_DIR"
+printf 'Offline repository is ready at %s (%d packages).\n' "$REPO_DIR" "${#repo_packages[@]}"
