@@ -15,7 +15,7 @@ if (( EUID != 0 )); then
   exit 1
 fi
 
-for cmd in curl makepkg repo-add bsdtar sha256sum fakeroot; do
+for cmd in curl makepkg repo-add bsdtar sha256sum; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     printf 'Error: required command not found: %s\n' "$cmd" >&2
     exit 1
@@ -29,6 +29,10 @@ mkdir -p -- "$REPO_DIR" "$CACHE_DIR" "$CACHE_DIR/sources"
 pacman -Sy --noconfirm archlinux-keyring >/dev/null
 pacman -S --noconfirm --needed \
   alsa-lib gtk3 libxss nss ttf-font fakeroot >/dev/null
+if ! command -v fakeroot >/dev/null 2>&1; then
+  printf 'Error: fakeroot is required by makepkg.\n' >&2
+  exit 1
+fi
 
 aur_tarball="$CACHE_DIR/brave-bin.tar.gz"
 curl -fsSL 'https://aur.archlinux.org/cgit/aur.git/snapshot/brave-bin.tar.gz' \
