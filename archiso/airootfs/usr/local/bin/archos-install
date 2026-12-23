@@ -582,6 +582,14 @@ greeter-session=lightdm-gtk-greeter
 user-session=${DE}
 EOF
 
+  # Generate a fresh machine ID on first boot instead of inheriting the live
+  # environment's ID (or a build-host ID).
+  if [[ -e "$MNT/etc/machine-id" ]]; then
+    rm -f "$MNT/etc/machine-id"
+  fi
+  printf 'uninitialized\n' >"$MNT/etc/machine-id"
+  chmod 0444 "$MNT/etc/machine-id"
+
   # Garuda-inspired performance settings
   copy_tuning_configs
 
@@ -619,6 +627,7 @@ install_bootloader() {
       -e 's|^GRUB_DISTRIBUTOR=.*|GRUB_DISTRIBUTOR="ArchOS"|' \
       -e 's|^GRUB_TIMEOUT=.*|GRUB_TIMEOUT=5|' \
       -e 's|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 quiet"|' \
+      -e 's|^#\?GRUB_DISABLE_OS_PROBER=.*|GRUB_DISABLE_OS_PROBER=false|' \
       "$grub_default"
   fi
 
@@ -627,8 +636,15 @@ install_bootloader() {
       --bootloader-id=ArchOS --recheck >>"$LOG_FILE" 2>&1; then
       log "Default UEFI grub-install failed; retrying as removable fallback path."
       if ! arch-chroot "$MNT" grub-install --target=x86_64-efi --efi-directory=/boot \
-        --removable --recheck >>"$LOG_FILE" 2>&1; then
+        --removable --no-nvram --recheck >>"$LOG_FILE" 2>&1; then
         fail "GRUB UEFI installation failed."
+      fi
+    else
+      # Install the /EFI/BOOT/BOOTX64.EFI fallback path as well, so the
+      # installed system still boots if its UEFI NVRAM entry is lost.
+      if ! arch-chroot "$MNT" grub-install --target=x86_64-efi --efi-directory=/boot \
+        --removable --no-nvram --recheck >>"$LOG_FILE" 2>&1; then
+        log "Warning: UEFI removable fallback boot loader installation failed; relying on the ArchOS NVRAM entry."
       fi
     fi
   else
