@@ -1,24 +1,25 @@
 # ArchOS
 
-ArchOS is a minimal Arch Linux live ISO built with
-[archiso](https://github.com/archlinux/archiso). It boots a `linux-zen` live
-environment with both Xfce and Cinnamon, and includes an offline installer that
-installs exactly one chosen desktop environment to disk.
+ArchOS is a minimal Arch Linux live ISO family built with
+[archiso](https://github.com/archlinux/archiso). Each flavour boots a
+`linux-zen` live environment with a single desktop and installs that desktop
+offline to disk.
 
 ## Highlights
 
-- **Live environment:** Xfce is the default session and logs in automatically
-  with Manjaro-style panel, Whisker Menu, keyboard shortcuts, and theming.
-  Log out to select Cinnamon at the LightDM greeter.
+- **Two flavours:** `archos-xfce` and `archos-cinnamon` ISOs, each containing
+  only its own desktop packages and offline repository. This leaves room in the
+  2 GiB ISO limit for additional default applications.
+- **Live environment:** automatic login to the flavour's desktop. The Xfce
+  flavour uses Manjaro-style panel, Whisker Menu, keyboard shortcuts, and
+  theming.
 - **Offline installer:** a GTK4 installer (adapted from
   [Linexin Installer](https://github.com/Petexy/linexin-installer), GPL-3.0)
   backed by the ArchOS offline installer. It collects language, timezone,
-  keyboard, disk, desktop, and user settings, then installs from the local
-  package repository on the ISO without a network connection. The `dialog` TUI
-  remains available as `sudo archos-install` (or
+  keyboard, disk, and user settings, then installs from the local package
+  repository on the ISO without a network connection. The `dialog` TUI remains
+  available as `sudo archos-install` (or
   `sudo archos-install --config FILE` for non-interactive use).
-- **One desktop on the target:** the user chooses Xfce or Cinnamon; only the
-  selected desktop's package set is installed.
 - **Kernel:** `linux-zen` with a conservative subset of Garuda Linux-inspired
   performance tuning (zram with zstd, swappiness, CFS bandwidth slice, TCP
   FIN timeout, console log level, NMI watchdog, file descriptor limits, and
@@ -65,18 +66,21 @@ On an up-to-date x86_64 Arch Linux host:
 
 ```bash
 sudo pacman -S --needed archiso git shellcheck
-sudo ./scripts/build.sh
+sudo ./scripts/build.sh --flavor xfce
+sudo ./scripts/build.sh --flavor cinnamon
 ```
 
 The script:
 
 1. stages the `archiso/` profile into `work/profile`,
-2. generates the live package list from `packages/*.list`,
-3. runs `scripts/build-offline-repo.sh` to download the complete offline
-   dependency closure into `work/profile/airootfs/opt/archos/repo` and index
-   it as `archos.db`,
+2. generates the live package list from the selected flavour's
+   `packages/*.list` files,
+3. runs `scripts/build-offline-repo.sh --flavor <flavour>` to download the
+   offline dependency closure into `work/profile/airootfs/opt/archos/repo`
+   and index it as `archos.db`,
 4. runs `mkarchiso`, and
-5. writes the ISO and its `.sha256` checksum under `out/`.
+5. writes `out/archos-<flavour>-YYYY.MM.DD-x86_64.iso` and its `.sha256`
+   checksum.
 
 ## Testing
 
@@ -109,11 +113,11 @@ requests, manual `workflow_dispatch`, and `v*` tags. It:
 - runs ShellCheck and validates the test scripts,
 - builds the ISO in a privileged `archlinux:latest` container with `archiso`,
 - verifies the SHA-256 checksum and rejects ISOs of 2 GiB or larger,
-- boots the ISO in QEMU with both BIOS and UEFI firmware and runs the live
-  smoke checks,
-- uploads the ISO, checksum, and QEMU serial logs as workflow artifacts, and
-- on tag builds, creates or updates the GitHub Release with the ISO and
-  checksum attached only after the boot tests pass.
+- boots both flavours in QEMU with both BIOS and UEFI firmware and runs the
+  live smoke checks,
+- uploads the ISOs, checksums, and QEMU serial logs as workflow artifacts, and
+- on tag builds, creates or updates the GitHub Release with both ISOs and their
+  checksums attached only after all four boot tests pass.
 
 To publish a release:
 
