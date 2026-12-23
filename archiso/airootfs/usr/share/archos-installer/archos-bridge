@@ -77,6 +77,11 @@ fi
 uefi=0
 [[ -d /sys/firmware/efi ]] && uefi=1
 
+online_extras=""
+if [[ "$(tr -d '[:space:]' <"$CONFIG_DIR/install_online_extras" 2>/dev/null || true)" == "1" ]]; then
+  online_extras="vlc firefox"
+fi
+
 {
   printf 'DE=%s\n' "$(quote "$de")"
   printf 'DISK=%s\n' "$(quote "$disk")"
@@ -86,6 +91,7 @@ uefi=0
   printf 'USER_PASSWORD=%s\n' "$(quote "$user_password")"
   printf 'LOCALE=%s\n' "$(quote "$locale")"
   printf 'TIMEZONE=%s\n' "$(quote "$timezone")"
+  printf 'ONLINE_EXTRAS=%s\n' "$(quote "$online_extras")"
 } >"$INSTALL_CONF"
 chmod 0600 "$INSTALL_CONF"
 

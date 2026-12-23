@@ -35,8 +35,9 @@ class DEPicker(Gtk.Box):
         self.selected_option = 0  # Default to first box
         self.animation_played = False  
         
-        # ArchOS installs completely offline from the ISO repository.
-        self.has_internet = False
+        # Core installation is always offline; internet is only used for
+        # optional extra packages when available.
+        self.has_internet = self.check_internet_connection()
         
         # Basic widget setup - reduced margins and spacing
         self.set_orientation(Gtk.Orientation.VERTICAL)
@@ -111,7 +112,15 @@ class DEPicker(Gtk.Box):
         checkbox_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         checkbox_box.set_halign(Gtk.Align.CENTER)
         checkbox_box.set_margin_top(6)
-
+        self.update_check = Gtk.CheckButton(
+            label="Install optional online extras (VLC, Firefox) if internet is available"
+        )
+        self.update_check.set_active(self.has_internet)
+        self.update_check.set_sensitive(self.has_internet)
+        if not self.has_internet:
+            self.update_check.set_tooltip_text("Offline install: core packages are on the ISO")
+        checkbox_box.append(self.update_check)
+        self.append(checkbox_box)
 
         # Package selections: None means "not customized, use all defaults"
         self.selected_packages = None
@@ -169,7 +178,7 @@ class DEPicker(Gtk.Box):
         
         # Method 1: Check if we can resolve a DNS name
         try:
-            socket.create_connection(("8.8.8.8", 53), timeout=3)
+            socket.create_connection(("8.8.8.8", 53), timeout=1)
             print("DEBUG: Internet check via DNS succeeded")
             return True
         except (socket.error, socket.timeout):
@@ -177,7 +186,7 @@ class DEPicker(Gtk.Box):
         
         # Method 2: Try to open a connection to a reliable host
         try:
-            urllib.request.urlopen('http://clients3.google.com/generate_204', timeout=3)
+            urllib.request.urlopen('http://clients3.google.com/generate_204', timeout=1)
             print("DEBUG: Internet check via HTTP succeeded")
             return True
         except:
@@ -365,6 +374,8 @@ class DEPicker(Gtk.Box):
         de_name = self.options[self.selected_option]["name"].lower()
         with open(os.path.join(config_dir, "de_selection"), "w") as f:
             f.write(de_name + "\n")
+        with open(os.path.join(config_dir, "install_online_extras"), "w") as f:
+            f.write("1\n" if self.update_check.get_active() else "0\n")
         print(f"DEBUG: Wrote desktop selection {de_name} to {config_dir}")
 
     def get_selected_option(self):
@@ -817,8 +828,13 @@ class DEPicker(Gtk.Box):
             self.animation_played = True
             
     def refresh_ui(self):
-        """Refresh desktop option availability (always offline)."""
-        self.has_internet = False
+        """Refresh desktop option availability and online-extras state."""
+        self.has_internet = self.check_internet_connection()
+        self.update_check.set_sensitive(self.has_internet)
+        if not self.has_internet:
+            self.update_check.set_active(False)
+        else:
+            self.update_check.set_active(True)
         
         # Clear existing options in the container
         # Note: We can't just clear the children because we need to rebuild them

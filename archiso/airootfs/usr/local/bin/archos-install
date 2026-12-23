@@ -30,6 +30,7 @@ LOCALE_VALUE=""
 TIMEZONE_VALUE=""
 ROOT_PART=""
 ESP_PART=""
+ONLINE_EXTRAS=""
 FAILURE_SHOWN=0
 ARCHOS_CONFIG_MODE=0
 CONFIG_FILE=""
@@ -877,6 +878,8 @@ run_installation() {
   info "Configuring ArchOS and building the initramfs...\n\nThis can take several minutes."
   configure_system
 
+  install_online_extras
+
   info "Installing the GRUB bootloader..."
   install_bootloader
 
@@ -888,9 +891,29 @@ run_installation() {
   log "Installation completed successfully."
 }
 
+# Optional online extras: only attempted if the user enabled them and the
+# live environment has internet. Offline installation never depends on this.
+install_online_extras() {
+  [[ -n "$ONLINE_EXTRAS" ]] || return 0
+  if ! curl -fsS --connect-timeout 3 --max-time 5 -o /dev/null \
+    'https://archlinux.org/core/os/x86_64/' >>"$LOG_FILE" 2>&1; then
+    log "Internet unavailable; skipping optional online extras: $ONLINE_EXTRAS"
+    return 0
+  fi
+  info "Installing optional online extras: $ONLINE_EXTRAS..."
+  sed -i '0,/^#Server = /s//Server = /' "$MNT/etc/pacman.d/mirrorlist" >>"$LOG_FILE" 2>&1 || true
+  # shellcheck disable=SC2086 # ONLINE_EXTRAS is a space-separated package list.
+  if ! run_logged arch-chroot "$MNT" pacman -Sy --noconfirm ||
+     ! run_logged arch-chroot "$MNT" pacman -S --needed --noconfirm $ONLINE_EXTRAS; then
+    log "Warning: optional online extras could not be installed; offline system is complete."
+  else
+    log "Installed optional online extras: $ONLINE_EXTRAS"
+  fi
+}
+
 # Non-interactive settings file used by the GTK installer frontend.
 # Supported keys: DE, DISK, UEFI, HOSTNAME, USERNAME, USER_PASSWORD,
-# LOCALE, TIMEZONE. Shell-quoted values are supported.
+# LOCALE, TIMEZONE, ONLINE_EXTRAS. Shell-quoted values are supported.
 load_config() {
   local config="$1"
   [[ -f "$config" ]] || fail "Installer configuration file not found: $config"
@@ -905,6 +928,7 @@ load_config() {
   LOCALE_VALUE="${LOCALE:-en_US.UTF-8}"
   TIMEZONE_VALUE="${TIMEZONE:-UTC}"
   UEFI="${UEFI:-0}"
+  ONLINE_EXTRAS="${ONLINE_EXTRAS:-}"
 
   case "$DE" in
     xfce|cinnamon) ;;
