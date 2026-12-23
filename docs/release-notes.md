@@ -1,17 +1,21 @@
-# ArchOS 0.1.0
+# ArchOS 0.3.0
 
-First public ArchOS live ISO and offline installer.
+Two dedicated live ISO flavours, GTK4 installer, Manjaro-style Xfce defaults,
+and Brave browser preinstalled.
 
 ## What is included
 
-- Minimal Arch Linux live ISO built with `archiso`, using `linux-zen`.
-- Two live sessions:
-  - **Xfce** is the default live session with automatic login.
-  - **Cinnamon** is available from the LightDM greeter after logging out.
-- Offline `dialog` installer that installs **exactly one** desktop environment,
-  chosen by the user:
-  - Xfce
-  - Cinnamon
+- Two minimal Arch Linux live ISOs built with `archiso`, using `linux-zen`:
+  - `archos-xfce-*.iso` — Xfce live session with Manjaro-style panel, Whisker
+    Menu, shortcuts, and theming.
+  - `archos-cinnamon-*.iso` — Cinnamon live session.
+  - Each flavour installs only its own desktop and offline package repository,
+    leaving room for additional default applications under the 2 GiB limit.
+- Brave browser (`brave-bin` from the AUR) is preinstalled and set as the
+  default browser.
+- GTK4 graphical installer adapted from Linexin Installer and wired to the
+  ArchOS offline backend; desktop launchers are trusted automatically. The
+  `dialog` installer remains available as `sudo archos-install`.
 - Target configuration with locale, timezone, hostname, user account, wheel
   `sudo`, NetworkManager, LightDM, and GRUB for both BIOS and UEFI systems.
 - Conservative Garuda Linux-inspired performance tuning:
@@ -35,32 +39,32 @@ the root account is locked.
 
 ## Installation
 
-1. Boot the ISO on a UEFI or BIOS x86_64 machine.
-2. Open **Install ArchOS** from the desktop and choose Xfce or Cinnamon.
-3. Select the disk to erase, then configure hostname, user, password, locale,
-   and timezone.
+1. Boot the `archos-xfce` or `archos-cinnamon` ISO on a UEFI or BIOS x86_64
+   machine.
+2. Open **Install ArchOS** from the desktop (or run `sudo archos-install`).
+3. Select the disk to erase, then configure language, timezone, keyboard,
+   hostname, user, and password.
 4. Confirm and wait for the offline installation to finish, then reboot.
 
-The installation uses only the package repository embedded in the ISO. Only
-the selected desktop environment is installed on the target.
+The installation uses only the package repository embedded in the ISO and
+installs the flavour's desktop environment.
 
 ## Downloads
 
-- `archos-YYYY.MM.DD-x86_64.iso` — bootable hybrid ISO (BIOS and UEFI)
-- `archos-YYYY.MM.DD-x86_64.iso.sha256` — SHA-256 checksum
+- `archos-xfce-YYYY.MM.DD-x86_64.iso` (+ `.sha256`)
+- `archos-cinnamon-YYYY.MM.DD-x86_64.iso` (+ `.sha256`)
 
 Verify the ISO before booting:
 
 ```bash
-sha256sum -c archos-YYYY.MM.DD-x86_64.iso.sha256
+sha256sum -c archos-<flavour>-YYYY.MM.DD-x86_64.iso.sha256
 ```
 
 ## Notes
 
-- `linux-zen`, all `linux-firmware` packages, and the largest shared/Cinnamon
+- `linux-zen`, all `linux-firmware` packages, Brave, and the largest shared
   packages are reused from the live root filesystem by the installer rather
-  than duplicated in the offline repository. The Cinnamon-only set is copied
-  only when Cinnamon is selected, so an Xfce installation stays lean.
+  than duplicated in the offline repository.
 - ISO size is checked during CI and must remain below 2 GiB (GitHub release
   asset limit).
 - The target pacman keyring is initialized during installation so future

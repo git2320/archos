@@ -10,6 +10,9 @@ offline to disk.
 - **Two flavours:** `archos-xfce` and `archos-cinnamon` ISOs, each containing
   only its own desktop packages and offline repository. This leaves room in the
   2 GiB ISO limit for additional default applications.
+- **Default browser:** Brave (`brave-bin` from the AUR) is preinstalled and set
+  as the default browser in both flavours. It is reused from the live root
+  filesystem by the offline installer to avoid duplicating it in the ISO.
 - **Live environment:** automatic login to the flavour's desktop. The Xfce
   flavour uses Manjaro-style panel, Whisker Menu, keyboard shortcuts, and
   theming.
@@ -65,10 +68,14 @@ installed system can connect to a network later for package updates.
 On an up-to-date x86_64 Arch Linux host:
 
 ```bash
-sudo pacman -S --needed archiso git shellcheck
+sudo pacman -S --needed archiso git shellcheck fakeroot
 sudo ./scripts/build.sh --flavor xfce
 sudo ./scripts/build.sh --flavor cinnamon
 ```
+
+The build automatically creates a local AUR repository containing Brave via
+`scripts/build-aur-repo.sh` (downloaded once into `/tmp/archos-aur-cache`). To
+share that repository between builds, set `ARCHOS_AUR_REPO` to its path.
 
 The script:
 
