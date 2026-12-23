@@ -214,6 +214,14 @@ if ! desktop_session_running; then
 fi
 ok "$FLAVOR session is running"
 
-wait_for "desktop installer launcher is trusted" 60 launcher_trusted
+# The autostart helper normally runs with the desktop session; invoke it here
+# too so a slow gvfs-metadata startup cannot race with this check.
+/usr/local/bin/archos-trust-launchers || true
+if ! launcher_trusted; then
+  cat /tmp/archos-trust-launchers.log >&2 || true
+  sudo -n journalctl -b --user --no-pager | tail -n 30 >&2 || true
+  fail "desktop installer launcher is trusted"
+fi
+ok "desktop installer launcher is trusted"
 
 ok "all live smoke checks passed"

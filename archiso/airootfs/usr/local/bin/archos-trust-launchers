@@ -6,6 +6,7 @@
 #
 set -Eeuo pipefail
 
+log_file="/tmp/archos-trust-launchers.log"
 desktop_dir="${XDG_DESKTOP_DIR:-$HOME/Desktop}"
 [[ -d "$desktop_dir" ]] || exit 0
 command -v gio >/dev/null 2>&1 || exit 0
@@ -16,5 +17,14 @@ for launcher in "$desktop_dir"/*.desktop; do
   [[ -f "$launcher" ]] || continue
   chmod +x -- "$launcher"
   checksum="$(sha256sum -- "$launcher" | awk '{ print $1 }')"
-  gio set -t string "$launcher" metadata::xfce-exe-checksum "$checksum" || true
+  # gvfsd-metadata may not be ready right at session start; retry briefly.
+  for ((attempt = 1; attempt <= 10; attempt++)); do
+    if gio set -t string "$launcher" metadata::xfce-exe-checksum "$checksum" \
+      >>"$log_file" 2>&1 &&
+      grep -q "metadata::xfce-exe-checksum: $checksum" \
+        < <(gio info -a metadata::xfce-exe-checksum "$launcher" 2>/dev/null); then
+      break
+    fi
+    sleep 1
+  done
 done
