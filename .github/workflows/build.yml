@@ -1,9 +1,12 @@
-name: Build ISO
+name: Build and Test ISO
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -14,8 +17,9 @@ env:
 
 jobs:
   build:
-    name: Build ArchOS ISO
+    name: Build and test ArchOS ISO
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     container:
       image: archlinux:latest
       options: --privileged
@@ -26,25 +30,35 @@ jobs:
           set -euo pipefail
           pacman -Sy --noconfirm archlinux-keyring
           pacman -Su --noconfirm --needed git ca-certificates
-          pacman -S --noconfirm --needed archiso shellcheck github-cli
+          pacman -S --noconfirm --needed \
+            archiso shellcheck github-cli python \
+            qemu-base seabios edk2-ovmf
           pacman -Scc --noconfirm
           df -h
 
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Lint shell scripts
+      - name: Lint and validate scripts
         run: |
+          set -euo pipefail
           shellcheck -x \
             scripts/*.sh \
             archiso/profiledef.sh \
             archiso/airootfs/usr/local/bin/archos-install \
             archiso/airootfs/usr/local/bin/archos-install-launcher \
             archiso/airootfs/usr/local/bin/archos-install-pause
+          bash -n scripts/check-live.sh scripts/test-iso.sh
+          python3 -m py_compile scripts/qemu-smoke.py
+          python3 scripts/qemu-smoke.py --help >/dev/null
 
       - name: Build ISO
         run: |
+          set -euo pipefail
           ./scripts/build.sh
+          # The ISO is self-contained; remove build intermediates to leave
+          # room for the QEMU smoke tests on the runner disk.
+          rm -rf -- work
 
       - name: Verify ISO and checksum
         id: iso
@@ -77,6 +91,29 @@ jobs:
             printf 'name=%s\n' "$(basename "$iso")"
             printf 'size=%s\n' "$size"
           } >>"$GITHUB_OUTPUT"
+
+      - name: Boot-test ISO in QEMU (BIOS)
+        env:
+          ISO_PATH: ${{ steps.iso.outputs.path }}
+        run: |
+          ./scripts/test-iso.sh "$ISO_PATH" bios
+
+      - name: Boot-test ISO in QEMU (UEFI)
+        env:
+          ISO_PATH: ${{ steps.iso.outputs.path }}
+        run: |
+          ./scripts/test-iso.sh "$ISO_PATH" uefi
+
+      - name: Upload QEMU logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: qemu-logs
+          path: |
+            out/qemu-live-*.log
+            out/qemu-live-*.stderr.log
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
