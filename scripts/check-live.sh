@@ -60,11 +60,14 @@ for path in \
   /usr/share/xsessions/xfce.desktop \
   /usr/share/xsessions/cinnamon.desktop \
   /etc/lightdm/lightdm.conf.d/50-archos-live.conf \
-  /etc/sudoers.d/10-archos-live \
   /opt/archos/repo/archos.db \
   /opt/archos/repo/archos.db.tar.gz; do
   [[ -e "$path" ]] || fail "required live path is missing: $path"
 done
+sudo -n test -f /etc/sudoers.d/10-archos-live ||
+  fail "live sudoers rule is missing"
+sudo -n grep -qx 'archos ALL=(ALL:ALL) NOPASSWD: ALL' /etc/sudoers.d/10-archos-live ||
+  fail "live sudoers rule does not grant passwordless sudo to archos"
 ok "live files and installer manifests are present"
 
 bash -n /usr/local/bin/archos-install || fail "archos-install has a shell syntax error"
