@@ -246,6 +246,11 @@ def run_live_test(args: argparse.Namespace) -> int:
             console.send(b"archos\r")
             console.wait_for(rb"Password:\s*", 30, "live password prompt")
             console.send(b"archos\r")
+            console.wait_for(
+                rb"\[archos@[^\]\r\n]*\][#$] ",
+                60,
+                "live user shell prompt",
+            )
             console.send(b"stty -echo; printf '__ARCHOS_%s__\\n' READY\r")
             console.wait_for(rb"__ARCHOS_READY__", 60, "live user shell")
 
