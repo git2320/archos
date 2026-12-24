@@ -95,7 +95,10 @@ fail() {
   local message="$1"
   log "ERROR: $message"
   FAILURE_SHOWN=1
-  if (( ! ARCHOS_CONFIG_MODE )) && [[ -t 2 ]]; then
+  if (( ARCHOS_CONFIG_MODE )); then
+    printf 'INSTALL ERROR: %s\n' "$message" >&2
+    log_tail >&2 || true
+  elif [[ -t 2 ]]; then
     dialog --backtitle "$BACKTITLE" --title "Installation failed" --msgbox \
       "$message\n\nLast log lines:\n$(log_tail)\n\nFull log: $LOG_FILE" 20 76 || true
   fi

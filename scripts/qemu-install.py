@@ -266,6 +266,22 @@ def main(argv: list[str] | None = None) -> int:
             )
             rc = int(match.group(1))
             if rc != 0:
+                console.send(
+                    b"printf '__ARCHOS_INSTALL_LOG_BEGIN__\\n'; "
+                    b"sudo -n cat /var/log/archos-install.log; "
+                    b"printf '\\n__ARCHOS_INSTALL_LOG_END__\\n'\r"
+                )
+                try:
+                    console.wait_for(
+                        rb"__ARCHOS_INSTALL_LOG_END__", 30, "installer log output"
+                    )
+                except (TimeoutError, RuntimeError):
+                    pass
+                output = console.text()
+                begin = output.rfind("__ARCHOS_INSTALL_LOG_BEGIN__")
+                end = output.rfind("__ARCHOS_INSTALL_LOG_END__")
+                if begin >= 0 and end > begin:
+                    print(output[begin:end], file=sys.stderr)
                 print(f"ERROR: offline installation failed with status {rc}", file=sys.stderr)
                 print(f"Serial log: {install_log}", file=sys.stderr)
                 return 1
