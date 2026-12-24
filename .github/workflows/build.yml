@@ -50,7 +50,7 @@ jobs:
             archiso/airootfs/usr/share/archos-installer/archos-bridge
           bash -n scripts/check-live.sh scripts/test-iso.sh
           python3 -m py_compile \
-            scripts/qemu-smoke.py \
+            scripts/qemu-smoke.py scripts/qemu-install.py \
             archiso/airootfs/usr/share/archos-installer/*.py \
             archiso/airootfs/usr/share/archos-installer/installer
           rm -rf archiso/airootfs/usr/share/archos-installer/__pycache__
@@ -128,12 +128,26 @@ jobs:
           QEMU_LOG_DIR: out/qemu-cinnamon
         run: ./scripts/test-iso.sh "$ISO_PATH" uefi
 
+      - name: Full offline install and encrypted-root boot test (Xfce, UEFI)
+        env:
+          ISO_PATH: ${{ steps.iso.outputs.xfce_path }}
+          QEMU_LOG_DIR: out/qemu-install-xfce-uefi
+        run: ./scripts/test-install.sh "$ISO_PATH" xfce uefi
+
+      - name: Full offline install and encrypted-root boot test (Cinnamon, BIOS)
+        env:
+          ISO_PATH: ${{ steps.iso.outputs.cinnamon_path }}
+          QEMU_LOG_DIR: out/qemu-install-cinnamon-bios
+        run: ./scripts/test-install.sh "$ISO_PATH" cinnamon bios
+
       - name: Upload QEMU logs
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: qemu-logs
-          path: out/qemu-*/qemu-live-*.log*
+          path: |
+            out/qemu-*/qemu-live-*.log*
+            out/qemu-install-*/*.log*
           if-no-files-found: ignore
           retention-days: 14
 
