@@ -38,11 +38,27 @@ LUKS_UUID=""
 LUKS_KERNEL_PARAM=""
 SERIAL_CONSOLE=0
 ONLINE_EXTRAS=""
+USE_BTRFS=0
+SWAP_SIZE_MB=4096
 FAILURE_SHOWN=0
 ARCHOS_CONFIG_MODE=0
 CONFIG_FILE=""
 DISK_DEVICES=()
 DISK_LABELS=()
+
+# Custom partitioning configuration. PARTITION_LAYOUT is "wipe" by default.
+# In "custom" mode each CUSTOM_* array has one entry per partition. An empty
+# CUSTOM_DEVICES entry means "create a new partition on CUSTOM_WIPE_DISK using
+# CUSTOM_SIZES"; a non-empty device reuses an existing partition.
+PARTITION_LAYOUT="wipe"
+CUSTOM_WIPE_DISK=""
+CUSTOM_DEVICES=()
+CUSTOM_SIZES=()
+CUSTOM_MOUNTPOINTS=()
+CUSTOM_FILESYSTEMS=()
+CUSTOM_FORMATS=()
+CUSTOM_ESP=()
+CUSTOM_BOOT=()
 
 # ---------------------------------------------------------------------------
 # Logging, dialogs and cleanup
@@ -181,9 +197,10 @@ valid_timezone() {
 
 require_commands() {
   local cmd
-  for cmd in awk arch-chroot blkid cp cryptsetup date dialog findmnt genfstab grep lsblk \
-             mkdir mkfs.ext4 mkfs.fat mount mountpoint parted partprobe pacstrap \
-             rm sed sleep sort stat sync tail tr udevadm umount useradd visudo wipefs; do
+  for cmd in awk arch-chroot blkid btrfs chattr cp cryptsetup date dd dialog fallocate findmnt \
+             genfstab grep lsblk mkdir mkfs.btrfs mkfs.ext4 mkfs.fat mount mountpoint mkswap parted \
+             partprobe pacstrap readlink rm sed sleep sort stat swapoff sync tail tr truncate udevadm \
+             umount useradd visudo wipefs; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
       fail "Required live-environment tool is missing: $cmd"
     fi
@@ -256,6 +273,11 @@ collect_disks() {
 }
 
 partition_disk() {
+  if [[ "$PARTITION_LAYOUT" == "custom" ]]; then
+    apply_custom_partitioning
+    return 0
+  fi
+
   local -a children=()
   local child
 
@@ -363,12 +385,37 @@ partition_disk() {
     ROOT_DEVICE="$ROOT_PART"
   fi
 
-  if ! run_logged mkfs.ext4 -F -L ARCHOS_ROOT "$ROOT_DEVICE"; then
-    fail "Could not create the ext4 root filesystem on $ROOT_DEVICE."
-  fi
+  if [[ "$USE_BTRFS" == "1" ]]; then
+    if ! run_logged mkfs.btrfs -f -L ARCHOS_ROOT "$ROOT_DEVICE"; then
+      fail "Could not create the Btrfs root filesystem on $ROOT_DEVICE."
+    fi
+    if ! run_logged mount -t btrfs -o compress=zstd,noatime "$ROOT_DEVICE" "$MNT"; then
+      fail "Could not mount $ROOT_DEVICE on $MNT."
+    fi
+    if ! run_logged btrfs subvolume create "$MNT/@" ||
+       ! run_logged btrfs subvolume create "$MNT/@home"; then
+      fail "Could not create the Btrfs subvolumes."
+    fi
+    if ! run_logged umount "$MNT"; then
+      fail "Could not remount the Btrfs root subvolume."
+    fi
+    if ! run_logged mount -t btrfs -o compress=zstd,noatime,subvol=@ \
+      "$ROOT_DEVICE" "$MNT"; then
+      fail "Could not mount the Btrfs root subvolume on $MNT."
+    fi
+    if ! run_logged mkdir -p "$MNT/home" ||
+       ! run_logged mount -t btrfs -o compress=zstd,noatime,subvol=@home \
+         "$ROOT_DEVICE" "$MNT/home"; then
+      fail "Could not mount the Btrfs /home subvolume."
+    fi
+  else
+    if ! run_logged mkfs.ext4 -F -L ARCHOS_ROOT "$ROOT_DEVICE"; then
+      fail "Could not create the ext4 root filesystem on $ROOT_DEVICE."
+    fi
 
-  if ! run_logged mount "$ROOT_DEVICE" "$MNT"; then
-    fail "Could not mount $ROOT_DEVICE on $MNT."
+    if ! run_logged mount "$ROOT_DEVICE" "$MNT"; then
+      fail "Could not mount $ROOT_DEVICE on $MNT."
+    fi
   fi
 
   if (( UEFI )); then
@@ -382,6 +429,704 @@ partition_disk() {
       fail "Could not mount the /boot partition on $MNT/boot."
     fi
   fi
+}
+
+# ---------------------------------------------------------------------------
+# Custom partitioning
+# ---------------------------------------------------------------------------
+
+validate_custom_layout() {
+  local i n root_count=0 esp_count=0 rest_seen=0 new_count=0 boot_ok=0
+  local dev size mp fs fmt esp boot dev_type parent_disk actual_fs
+  local wipe_disk_raw root_dev="" boot_dev="" target_dev parent
+  local disk_bytes disk_mib fixed_mib=0 size_mib rest_requested=0
+  local -A seen_mp=() seen_dev=()
+  local -a array_names=(
+    CUSTOM_DEVICES CUSTOM_SIZES CUSTOM_MOUNTPOINTS CUSTOM_FILESYSTEMS
+    CUSTOM_FORMATS CUSTOM_ESP CUSTOM_BOOT
+  )
+  local name decl
+
+  for name in "${array_names[@]}"; do
+    decl="$(declare -p "$name" 2>/dev/null || true)"
+    if [[ "$decl" != "declare -a "* ]]; then
+      fail "Custom partitioning configuration variable $name must be a Bash array."
+    fi
+  done
+
+  n="${#CUSTOM_DEVICES[@]}"
+  if (( n == 0 )); then
+    fail "Custom partitioning requires at least one partition entry."
+  fi
+  if (( ${#CUSTOM_SIZES[@]} != n || ${#CUSTOM_MOUNTPOINTS[@]} != n ||
+        ${#CUSTOM_FILESYSTEMS[@]} != n || ${#CUSTOM_FORMATS[@]} != n ||
+        ${#CUSTOM_ESP[@]} != n || ${#CUSTOM_BOOT[@]} != n )); then
+    fail "All custom partitioning arrays must have the same number of entries."
+  fi
+
+  wipe_disk_raw="$CUSTOM_WIPE_DISK"
+  if [[ -n "$wipe_disk_raw" ]]; then
+    if ! CUSTOM_WIPE_DISK="$(readlink -f -- "$wipe_disk_raw")"; then
+      fail "Invalid CUSTOM_WIPE_DISK path: $wipe_disk_raw"
+    fi
+    [[ -b "$CUSTOM_WIPE_DISK" ]] ||
+      fail "CUSTOM_WIPE_DISK is not a block device: $CUSTOM_WIPE_DISK"
+    dev_type="$(lsblk -dno TYPE -- "$CUSTOM_WIPE_DISK" 2>/dev/null | head -n 1 || true)"
+    [[ "$dev_type" == "disk" ]] ||
+      fail "CUSTOM_WIPE_DISK must be a whole disk, not $dev_type: $CUSTOM_WIPE_DISK"
+    if [[ -n "$LIVE_DISK" && "$CUSTOM_WIPE_DISK" == "$LIVE_DISK" ]]; then
+      fail "Refusing to use the live boot disk as CUSTOM_WIPE_DISK."
+    fi
+  fi
+
+  for ((i = 0; i < n; i++)); do
+    dev="${CUSTOM_DEVICES[$i]:-}"
+    size="${CUSTOM_SIZES[$i]:-}"
+    mp="${CUSTOM_MOUNTPOINTS[$i]:-}"
+    fs="${CUSTOM_FILESYSTEMS[$i]:-}"
+    fmt="${CUSTOM_FORMATS[$i]:-}"
+    esp="${CUSTOM_ESP[$i]:-0}"
+    boot="${CUSTOM_BOOT[$i]:-0}"
+
+    [[ "$mp" =~ ^/[A-Za-z0-9._/-]*$ ]] ||
+      fail "Invalid custom mountpoint: $mp"
+    if [[ "$mp" != "/" && "$mp" == */ ]]; then
+      fail "Custom mountpoint must not end with a slash: $mp"
+    fi
+    if [[ "$mp" == *..* || "$mp" == *//* ]]; then
+      fail "Invalid custom mountpoint path: $mp"
+    fi
+    if [[ "$mp" != "/" ]]; then
+      case "$mp" in
+        /proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/run|/run/*|/mnt|/mnt/*|/media|/media/*)
+          fail "Unsupported custom mountpoint: $mp"
+          ;;
+      esac
+    fi
+    if [[ -n "${seen_mp[$mp]:-}" ]]; then
+      fail "Duplicate custom mountpoint: $mp"
+    fi
+    seen_mp["$mp"]=1
+
+    case "$fs" in
+      ext4|btrfs) ;;
+      vfat)
+        if [[ "$mp" != "/boot" || "$esp" != "1" ]]; then
+          fail "vfat is only supported for the UEFI ESP mounted at /boot."
+        fi
+        ;;
+      *)
+        fail "Unsupported custom filesystem '$fs' at $mp (expected ext4, btrfs, or vfat)."
+        ;;
+    esac
+    case "$fmt" in
+      0|1) ;;
+      *) fail "Invalid custom format flag '$fmt' for $mp (expected 0 or 1)." ;;
+    esac
+    case "$esp" in
+      0|1) ;;
+      *) fail "Invalid custom ESP flag '$esp' for $mp (expected 0 or 1)." ;;
+    esac
+    case "$boot" in
+      0|1) ;;
+      *) fail "Invalid custom boot flag '$boot' for $mp (expected 0 or 1)." ;;
+    esac
+
+    if [[ "$mp" == "/" ]]; then
+      root_count=$((root_count + 1))
+      if [[ "$fs" == "vfat" ]]; then
+        fail "The custom root filesystem cannot be vfat."
+      fi
+    fi
+
+    if [[ "$esp" == "1" ]]; then
+      if (( ! UEFI )); then
+        fail "The ESP flag is only valid in UEFI mode."
+      fi
+      if [[ "$mp" != "/boot" ]]; then
+        fail "The UEFI ESP must be mounted at /boot."
+      fi
+      if [[ "$fs" != "vfat" ]]; then
+        fail "The UEFI ESP must use the vfat filesystem."
+      fi
+      esp_count=$((esp_count + 1))
+    fi
+
+    if [[ -n "$dev" ]]; then
+      if [[ -n "$size" ]]; then
+        fail "Existing custom partition $mp must not define a size."
+      fi
+      if [[ "$dev" != /dev/* ]]; then
+        fail "Custom partition device must be under /dev: $dev"
+      fi
+      if ! dev="$(readlink -f -- "$dev")"; then
+        fail "Invalid custom partition device path: ${CUSTOM_DEVICES[$i]}"
+      fi
+      CUSTOM_DEVICES[i]="$dev"
+      [[ -b "$dev" ]] || fail "Custom partition device does not exist: $dev"
+      dev_type="$(lsblk -dno TYPE -- "$dev" 2>/dev/null | head -n 1 || true)"
+      [[ "$dev_type" == "part" ]] ||
+        fail "Existing custom target must be a partition, not $dev_type: $dev"
+      parent_disk="$(lsblk -no PKNAME -- "$dev" 2>/dev/null | head -n 1 || true)"
+      if [[ -n "$parent_disk" ]]; then
+        parent_disk="/dev/$parent_disk"
+      fi
+      if [[ -n "$LIVE_DISK" && ( "$dev" == "$LIVE_DISK" || "$parent_disk" == "$LIVE_DISK" ) ]]; then
+        fail "Refusing to use a partition on the live boot disk: $dev"
+      fi
+      if [[ -n "$CUSTOM_WIPE_DISK" && "$parent_disk" == "$CUSTOM_WIPE_DISK" ]]; then
+        fail "Existing partition $dev cannot be on CUSTOM_WIPE_DISK ($CUSTOM_WIPE_DISK)."
+      fi
+      if [[ -n "${seen_dev[$dev]:-}" ]]; then
+        fail "Duplicate custom partition device: $dev"
+      fi
+      seen_dev["$dev"]=1
+      if [[ "$mp" == "/" ]]; then
+        root_dev="$dev"
+      elif [[ "$mp" == "/boot" ]]; then
+        boot_dev="$dev"
+      fi
+
+      if [[ "$fmt" == "0" ]]; then
+        actual_fs="$(blkid -o value -s TYPE -- "$dev" 2>/dev/null | head -n 1 || true)"
+        if [[ -z "$actual_fs" ]]; then
+          fail "Cannot reuse $dev without formatting because it has no filesystem."
+        fi
+        if [[ "$actual_fs" != "$fs" ]]; then
+          fail "Filesystem on $dev is $actual_fs, but the custom layout says $fs."
+        fi
+      fi
+    else
+      if [[ -z "$CUSTOM_WIPE_DISK" ]]; then
+        fail "New custom partition $mp requires CUSTOM_WIPE_DISK to be set."
+      fi
+      if [[ "$fmt" != "1" ]]; then
+        fail "New custom partition $mp must be formatted (format=1)."
+      fi
+      if [[ "$size" == "rest" ]]; then
+        if (( rest_seen )); then
+          fail "Only one custom partition may use size 'rest'."
+        fi
+        rest_seen=1
+        rest_requested=1
+      else
+        if [[ ! "$size" =~ ^[1-9][0-9]*(MiB|GiB)$ ]]; then
+          fail "Invalid size '$size' for new partition $mp (use e.g. 512MiB, 2GiB, or rest)."
+        fi
+        if (( rest_seen )); then
+          fail "Size 'rest' must be used by the final new partition."
+        fi
+        if [[ "$size" == *GiB ]]; then
+          size_mib="${size%GiB}"
+          size_mib=$((size_mib * 1024))
+        else
+          size_mib="${size%MiB}"
+        fi
+        fixed_mib=$((fixed_mib + size_mib))
+      fi
+      new_count=$((new_count + 1))
+    fi
+  done
+
+  if (( root_count != 1 )); then
+    fail "Custom partitioning must define exactly one root (/) partition."
+  fi
+
+  if (( UEFI )); then
+    if (( esp_count != 1 )); then
+      fail "UEFI custom partitioning requires exactly one ESP mounted at /boot."
+    fi
+  elif (( esp_count != 0 )); then
+    fail "BIOS custom partitioning must not define an EFI system partition."
+  fi
+
+  if (( LUKS )); then
+    if (( ! UEFI )); then
+      for ((i = 0; i < n; i++)); do
+        if [[ "${CUSTOM_MOUNTPOINTS[$i]}" == "/boot" &&
+              "${CUSTOM_FILESYSTEMS[$i]}" != "vfat" &&
+              "${CUSTOM_ESP[$i]}" == "0" ]]; then
+          boot_ok=1
+        fi
+      done
+      if (( boot_ok == 0 )); then
+        fail "BIOS installs with LUKS2 root encryption need a separate unencrypted /boot partition."
+      fi
+    fi
+    for ((i = 0; i < n; i++)); do
+      if [[ "${CUSTOM_MOUNTPOINTS[$i]}" == "/" && "${CUSTOM_FORMATS[$i]}" == "0" ]]; then
+        fail "LUKS2 encryption requires formatting the custom root partition."
+      fi
+    done
+  fi
+
+  if (( new_count > 0 )) && [[ -z "$CUSTOM_WIPE_DISK" ]]; then
+    fail "New custom partitions require CUSTOM_WIPE_DISK."
+  fi
+
+  if [[ -n "$CUSTOM_WIPE_DISK" ]]; then
+    if (( new_count == 0 )); then
+      fail "CUSTOM_WIPE_DISK is set but no new partitions were defined."
+    fi
+    if (( ! UEFI && new_count > 4 )); then
+      fail "BIOS installs on a new MBR disk support at most four primary partitions."
+    fi
+    disk_bytes="$(lsblk -bndo SIZE -- "$CUSTOM_WIPE_DISK" 2>/dev/null | head -n 1 || true)"
+    if [[ ! "$disk_bytes" =~ ^[1-9][0-9]*$ ]]; then
+      fail "Could not determine the size of $CUSTOM_WIPE_DISK."
+    fi
+    disk_mib=$((disk_bytes / 1048576))
+    if (( rest_requested )); then
+      if (( fixed_mib + 2 > disk_mib )); then
+        fail "Custom partition sizes exceed the capacity of $CUSTOM_WIPE_DISK (${disk_mib} MiB)."
+      fi
+    elif (( fixed_mib + 1 > disk_mib )); then
+      fail "Custom partition sizes exceed the capacity of $CUSTOM_WIPE_DISK (${disk_mib} MiB)."
+    fi
+  fi
+
+  # Resolve the disk used for the BIOS bootloader. Prefer an existing BIOS
+  # /boot partition, then an existing root partition, and finally the disk
+  # being erased and partitioned for layouts made entirely of new partitions.
+  target_dev=""
+  if (( ! UEFI )); then
+    if [[ -n "$boot_dev" ]]; then
+      target_dev="$boot_dev"
+    elif [[ -n "$root_dev" ]]; then
+      target_dev="$root_dev"
+    fi
+  else
+    if [[ -n "$root_dev" ]]; then
+      target_dev="$root_dev"
+    elif [[ -n "$boot_dev" ]]; then
+      target_dev="$boot_dev"
+    fi
+  fi
+  if [[ -n "$target_dev" ]]; then
+    parent="$(lsblk -no PKNAME -- "$target_dev" 2>/dev/null | head -n 1 || true)"
+    if [[ -z "$parent" ]]; then
+      fail "Could not determine the parent disk of $target_dev for the bootloader."
+    fi
+    DISK="/dev/$parent"
+  else
+    DISK="$CUSTOM_WIPE_DISK"
+  fi
+  [[ -b "$DISK" ]] || fail "Resolved bootloader disk does not exist: $DISK"
+
+  log "Validated custom layout with $n partition(s); target disk: $DISK."
+}
+
+unmount_device_safely() {
+  local dev="$1" target name type line mapname i
+  local -a lines=()
+  local -a names=()
+
+  mapfile -t lines < <(lsblk -lnpo NAME,TYPE -- "$dev" 2>/dev/null || true)
+  if (( ${#lines[@]} == 0 )); then
+    names=("$dev")
+  else
+    for line in "${lines[@]}"; do
+      names+=("${line%% *}")
+    done
+  fi
+
+  for name in "${names[@]}"; do
+    swapoff "$name" >>"$LOG_FILE" 2>&1 || true
+  done
+  for name in "${names[@]}"; do
+    while IFS= read -r target; do
+      [[ -n "$target" ]] || continue
+      case "$target" in
+        /|/run|/run/archiso|/run/archiso/*|/sys|/sys/*|/proc|/proc/*|/dev|/dev/*)
+          fail "Refusing to unmount live system path $target while preparing $dev."
+          ;;
+      esac
+      if ! run_logged umount "$target"; then
+        fail "Could not unmount $target before partitioning $dev."
+      fi
+    done < <(findmnt -rn -o TARGET --source "$name" 2>/dev/null | sort -r || true)
+  done
+
+  # Close active LUKS mappings stacked on the target before formatting/wipefs.
+  for ((i = ${#lines[@]} - 1; i >= 0; i--)); do
+    line="${lines[$i]}"
+    name="${line%% *}"
+    type="${line##* }"
+    [[ "$name" == "$dev" ]] && continue
+    [[ "$type" == "crypt" ]] || continue
+    case "$name" in
+      /dev/mapper/*|/dev/dm-*)
+        mapname="$(cat "/sys/class/block/$(basename "$name")/dm/name" 2>/dev/null || true)"
+        [[ -n "$mapname" ]] || mapname="$(basename "$name")"
+        run_logged cryptsetup close "$mapname" || true
+        ;;
+    esac
+  done
+}
+
+prepare_custom_partitions() {
+  local disk="$CUSTOM_WIPE_DISK"
+  local i num=0 partnum=0 start_mib=1 end_mib size size_mib end_arg
+  local dev boot_flag_set=0 fallback_index=""
+  local -a new_indices=()
+
+  for ((i = 0; i < ${#CUSTOM_DEVICES[@]}; i++)); do
+    if [[ -n "${CUSTOM_DEVICES[$i]}" ]]; then
+      unmount_device_safely "${CUSTOM_DEVICES[$i]}"
+    fi
+  done
+
+  if [[ -z "$disk" ]]; then
+    return 0
+  fi
+
+  unmount_device_safely "$disk"
+
+  if mountpoint -q "$MNT"; then
+    fail "$MNT is already a mountpoint. Unmount it and run the installer again."
+  fi
+
+  if ! run_logged wipefs -a "$disk"; then
+    fail "Could not wipe signatures from $disk."
+  fi
+  if (( UEFI )); then
+    if ! run_logged parted -s -a optimal "$disk" mklabel gpt; then
+      fail "Could not create a GPT partition table on $disk."
+    fi
+  else
+    if ! run_logged parted -s -a optimal "$disk" mklabel msdos; then
+      fail "Could not create an MBR partition table on $disk."
+    fi
+  fi
+
+  for ((i = 0; i < ${#CUSTOM_DEVICES[@]}; i++)); do
+    if [[ -z "${CUSTOM_DEVICES[$i]}" ]]; then
+      new_indices+=("$i")
+    fi
+  done
+
+  for i in "${new_indices[@]}"; do
+    num=$((num + 1))
+    size="${CUSTOM_SIZES[$i]}"
+    if [[ "$size" == "rest" ]]; then
+      end_arg="100%"
+    else
+      if [[ "$size" == *GiB ]]; then
+        size_mib="${size%GiB}"
+        size_mib=$((size_mib * 1024))
+      elif [[ "$size" == *MiB ]]; then
+        size_mib="${size%MiB}"
+      else
+        fail "Invalid custom partition size: $size"
+      fi
+      end_mib=$((start_mib + size_mib))
+      end_arg="${end_mib}MiB"
+    fi
+
+    if (( UEFI )); then
+      if ! run_logged parted -s -a optimal "$disk" mkpart "archos$num" \
+        "${start_mib}MiB" "$end_arg"; then
+        fail "Could not create custom partition $num on $disk."
+      fi
+    else
+      if ! run_logged parted -s -a optimal "$disk" mkpart primary \
+        "${start_mib}MiB" "$end_arg"; then
+        fail "Could not create custom partition $num on $disk."
+      fi
+    fi
+    if [[ "$end_arg" != "100%" ]]; then
+      start_mib=$end_mib
+    fi
+  done
+
+  run_logged partprobe "$disk" || true
+  run_logged udevadm settle --timeout=15 || true
+
+  partnum=0
+  for i in "${new_indices[@]}"; do
+    partnum=$((partnum + 1))
+    dev="$(part_path "$disk" "$partnum")"
+    if [[ ! -b "$dev" ]]; then
+      sleep 2
+      run_logged partprobe "$disk" || true
+      run_logged udevadm settle --timeout=15 || true
+    fi
+    if [[ ! -b "$dev" ]]; then
+      fail "New custom partition $dev did not appear after partitioning."
+    fi
+    CUSTOM_DEVICES[i]="$dev"
+  done
+
+  partnum=0
+  for i in "${new_indices[@]}"; do
+    partnum=$((partnum + 1))
+    if [[ "${CUSTOM_ESP[$i]}" == "1" ]]; then
+      if ! run_logged parted -s "$disk" set "$partnum" esp on; then
+        fail "Could not mark partition $partnum as the EFI system partition."
+      fi
+    fi
+    if (( ! UEFI )); then
+      if [[ "${CUSTOM_BOOT[$i]}" == "1" ]]; then
+        if ! run_logged parted -s "$disk" set "$partnum" boot on; then
+          fail "Could not mark partition $partnum as bootable."
+        fi
+        boot_flag_set=1
+      fi
+      if [[ -z "$fallback_index" && "${CUSTOM_MOUNTPOINTS[$i]}" == "/boot" ]]; then
+        fallback_index="$partnum"
+      fi
+      if [[ -z "$fallback_index" && "${CUSTOM_MOUNTPOINTS[$i]}" == "/" ]]; then
+        fallback_index="$partnum"
+      fi
+    fi
+  done
+  if (( ! UEFI && boot_flag_set == 0 )) && [[ -n "$fallback_index" ]]; then
+    if ! run_logged parted -s "$disk" set "$fallback_index" boot on; then
+      fail "Could not mark partition $fallback_index as bootable."
+    fi
+  fi
+
+  run_logged partprobe "$disk" || true
+  run_logged udevadm settle --timeout=15 || true
+}
+
+partition_number() {
+  local dev="$1" base num
+  base="$(basename "$dev")"
+  if [[ -r "/sys/class/block/$base/partition" ]]; then
+    num="$(tr -d '[:space:]' <"/sys/class/block/$base/partition")"
+    if [[ "$num" =~ ^[1-9][0-9]*$ ]]; then
+      printf '%s\n' "$num"
+      return 0
+    fi
+  fi
+  if [[ "$base" =~ ([0-9]+)$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+    return 0
+  fi
+  return 1
+}
+
+ensure_custom_partition_flags() {
+  local i dev parent parent_disk partnum fallback_dev=""
+  local -a flagged=()
+  local -A probed_disk=()
+
+  for ((i = 0; i < ${#CUSTOM_DEVICES[@]}; i++)); do
+    dev="${CUSTOM_DEVICES[$i]}"
+    parent="$(lsblk -no PKNAME -- "$dev" 2>/dev/null | head -n 1 || true)"
+    [[ -n "$parent" ]] || fail "Could not determine the parent disk of $dev."
+    parent_disk="/dev/$parent"
+    partnum="$(partition_number "$dev")" ||
+      fail "Could not determine the partition number of $dev."
+
+    if (( UEFI )); then
+      if [[ "${CUSTOM_ESP[$i]}" == "1" ]]; then
+        if ! run_logged parted -s "$parent_disk" set "$partnum" esp on; then
+          fail "Could not mark partition $partnum on $parent_disk as the EFI system partition."
+        fi
+        flagged+=("$dev")
+      fi
+    else
+      if [[ "${CUSTOM_BOOT[$i]}" == "1" ]]; then
+        if ! run_logged parted -s "$parent_disk" set "$partnum" boot on; then
+          fail "Could not mark partition $partnum on $parent_disk as bootable."
+        fi
+        flagged+=("$dev")
+      fi
+      if [[ -z "$fallback_dev" && "${CUSTOM_MOUNTPOINTS[$i]}" == "/boot" ]]; then
+        fallback_dev="$dev"
+      fi
+      if [[ -z "$fallback_dev" && "${CUSTOM_MOUNTPOINTS[$i]}" == "/" ]]; then
+        fallback_dev="$dev"
+      fi
+    fi
+  done
+
+  if (( ! UEFI )) && (( ${#flagged[@]} == 0 )) && [[ -n "$fallback_dev" ]]; then
+    parent="$(lsblk -no PKNAME -- "$fallback_dev" 2>/dev/null | head -n 1 || true)"
+    [[ -n "$parent" ]] || fail "Could not determine the parent disk of $fallback_dev."
+    parent_disk="/dev/$parent"
+    partnum="$(partition_number "$fallback_dev")" ||
+      fail "Could not determine the partition number of $fallback_dev."
+    if ! run_logged parted -s "$parent_disk" set "$partnum" boot on; then
+      fail "Could not mark partition $partnum on $parent_disk as bootable."
+    fi
+  fi
+
+  for i in "${!CUSTOM_DEVICES[@]}"; do
+    dev="${CUSTOM_DEVICES[$i]}"
+    parent="$(lsblk -no PKNAME -- "$dev" 2>/dev/null | head -n 1 || true)"
+    [[ -n "$parent" ]] || continue
+    parent_disk="/dev/$parent"
+    [[ -n "${probed_disk[$parent_disk]:-}" ]] && continue
+    probed_disk["$parent_disk"]=1
+    run_logged partprobe "$parent_disk" || true
+  done
+  run_logged udevadm settle --timeout=15 || true
+}
+
+format_custom_filesystem() {
+  local dev="$1" fs="$2" label="$3"
+  case "$fs" in
+    ext4)
+      if [[ -n "$label" ]]; then
+        run_logged mkfs.ext4 -F -L "$label" "$dev" || return 1
+      else
+        run_logged mkfs.ext4 -F "$dev" || return 1
+      fi
+      ;;
+    btrfs)
+      if [[ -n "$label" ]]; then
+        run_logged mkfs.btrfs -f -L "$label" "$dev" || return 1
+      else
+        run_logged mkfs.btrfs -f "$dev" || return 1
+      fi
+      ;;
+    vfat)
+      if [[ -n "$label" ]]; then
+        run_logged mkfs.fat -F 32 -n "$label" "$dev" || return 1
+      else
+        run_logged mkfs.fat -F 32 "$dev" || return 1
+      fi
+      ;;
+    *)
+      fail "Unsupported custom filesystem: $fs"
+      ;;
+  esac
+}
+
+mount_custom_filesystem() {
+  local dev="$1" fs="$2" target="$3"
+  if [[ "$fs" == "btrfs" ]]; then
+    run_logged mount -t btrfs -o compress=zstd,noatime "$dev" "$target"
+  else
+    run_logged mount "$dev" "$target"
+  fi
+}
+
+mountpoint_depth() {
+  local rest="$1" depth=0
+  while [[ "$rest" == */* ]]; do
+    rest="${rest#*/}"
+    depth=$((depth + 1))
+  done
+  printf '%s\n' "$depth"
+}
+
+apply_custom_partitioning() {
+  local i root_idx="" dev fs fmt mp label depth max_depth=0
+  local -a mount_indices=()
+
+  for ((i = 0; i < ${#CUSTOM_DEVICES[@]}; i++)); do
+    if [[ "${CUSTOM_MOUNTPOINTS[$i]}" == "/" ]]; then
+      root_idx="$i"
+      break
+    fi
+  done
+  [[ -n "$root_idx" ]] || fail "Custom partitioning has no root partition."
+
+  prepare_custom_partitions
+  ensure_custom_partition_flags
+
+  dev="${CUSTOM_DEVICES[$root_idx]}"
+  fs="${CUSTOM_FILESYSTEMS[$root_idx]}"
+  fmt="${CUSTOM_FORMATS[$root_idx]}"
+  ROOT_PART="$dev"
+
+  if (( LUKS )); then
+    [[ -n "$LUKS_PASSWORD" ]] || fail "LUKS encryption was requested without a passphrase."
+    if [[ "$fmt" != "1" ]]; then
+      fail "LUKS2 root encryption requires formatting the custom root partition."
+    fi
+    log "Formatting custom root partition $dev as LUKS2..."
+    if ! run_logged wipefs -a "$dev"; then
+      fail "Could not wipe old signatures from $dev."
+    fi
+    if ! printf '%s' "$LUKS_PASSWORD" |
+      cryptsetup luksFormat --type luks2 --batch-mode --key-file - "$dev" \
+      >>"$LOG_FILE" 2>&1; then
+      fail "Could not format $dev as LUKS2."
+    fi
+    if ! printf '%s' "$LUKS_PASSWORD" |
+      cryptsetup open "$dev" archos_root --key-file - >>"$LOG_FILE" 2>&1; then
+      fail "Could not open the encrypted custom root partition."
+    fi
+    LUKS_UUID="$(cryptsetup luksUUID "$dev" 2>/dev/null || true)"
+    [[ -n "$LUKS_UUID" ]] || fail "Could not read the LUKS UUID of $dev."
+    ROOT_DEVICE="/dev/mapper/archos_root"
+    if ! format_custom_filesystem "$ROOT_DEVICE" "$fs" ARCHOS_ROOT; then
+      fail "Could not create the $fs root filesystem on $ROOT_DEVICE."
+    fi
+  else
+    ROOT_DEVICE="$dev"
+    if [[ "$fmt" == "1" ]]; then
+      if ! run_logged wipefs -a "$ROOT_DEVICE"; then
+        fail "Could not wipe old signatures from $ROOT_DEVICE."
+      fi
+      if ! format_custom_filesystem "$ROOT_DEVICE" "$fs" ARCHOS_ROOT; then
+        fail "Could not create the $fs root filesystem on $ROOT_DEVICE."
+      fi
+    fi
+  fi
+
+  if ! run_logged mkdir -p "$MNT"; then
+    fail "Could not create the target mountpoint $MNT."
+  fi
+  if ! mount_custom_filesystem "$ROOT_DEVICE" "$fs" "$MNT"; then
+    fail "Could not mount custom root filesystem $ROOT_DEVICE on $MNT."
+  fi
+
+  for ((i = 0; i < ${#CUSTOM_DEVICES[@]}; i++)); do
+    if (( i == root_idx )); then
+      continue
+    fi
+    dev="${CUSTOM_DEVICES[$i]}"
+    fs="${CUSTOM_FILESYSTEMS[$i]}"
+    fmt="${CUSTOM_FORMATS[$i]}"
+    mp="${CUSTOM_MOUNTPOINTS[$i]}"
+    if [[ "$fmt" == "1" ]]; then
+      label=""
+      case "$mp" in
+        /boot)
+          if [[ "$fs" == "vfat" ]]; then
+            label="ESP"
+          else
+            label="ARCHOS_BOOT"
+          fi
+          ;;
+        /home) label="ARCHOS_HOME" ;;
+      esac
+      if ! run_logged wipefs -a "$dev"; then
+        fail "Could not wipe old signatures from $dev."
+      fi
+      if ! format_custom_filesystem "$dev" "$fs" "$label"; then
+        fail "Could not create the $fs filesystem for $mp on $dev."
+      fi
+    fi
+    mount_indices+=("$i")
+    depth="$(mountpoint_depth "$mp")"
+    if (( depth > max_depth )); then
+      max_depth="$depth"
+    fi
+  done
+
+  for ((depth = 1; depth <= max_depth; depth++)); do
+    for i in "${mount_indices[@]}"; do
+      mp="${CUSTOM_MOUNTPOINTS[$i]}"
+      if [[ "$(mountpoint_depth "$mp")" != "$depth" ]]; then
+        continue
+      fi
+      dev="${CUSTOM_DEVICES[$i]}"
+      fs="${CUSTOM_FILESYSTEMS[$i]}"
+      if ! run_logged mkdir -p "$MNT$mp"; then
+        fail "Could not create target mountpoint $mp."
+      fi
+      if ! mount_custom_filesystem "$dev" "$fs" "$MNT$mp"; then
+        fail "Could not mount custom partition $dev on $mp."
+      fi
+    done
+  done
 }
 
 # ---------------------------------------------------------------------------
@@ -638,6 +1383,37 @@ copy_tuning_configs() {
   done
 }
 
+create_swap_file() {
+  local size_mb="$SWAP_SIZE_MB" swapfile="$MNT/swapfile" fstype
+  (( size_mb > 0 )) || return 0
+  if [[ -e "$swapfile" ]]; then
+    log "Keeping existing target /swapfile instead of replacing it."
+    return 0
+  fi
+  fstype="$(findmnt -no FSTYPE "$MNT" 2>/dev/null || true)"
+  if [[ "$fstype" == "btrfs" ]]; then
+    if ! run_logged truncate -s 0 "$swapfile" ||
+       ! run_logged chattr +C "$swapfile" ||
+       ! run_logged dd if=/dev/zero of="$swapfile" bs=1M count="$size_mb" status=none; then
+      fail "Could not allocate the Btrfs swap file on $MNT."
+    fi
+  else
+    if ! run_logged fallocate -l "${size_mb}M" "$swapfile"; then
+      if ! run_logged dd if=/dev/zero of="$swapfile" bs=1M count="$size_mb" status=none; then
+        fail "Could not allocate the swap file on $MNT."
+      fi
+    fi
+  fi
+  chmod 0600 "$swapfile"
+  if ! run_logged mkswap "$swapfile"; then
+    fail "Could not initialise the swap file on $MNT."
+  fi
+  if [[ -f "$MNT/etc/fstab" ]] && ! grep -q '^/swapfile[[:space:]]' "$MNT/etc/fstab"; then
+    printf '\n# ArchOS swap file\n/swapfile none swap defaults 0 0\n' >>"$MNT/etc/fstab"
+  fi
+  log "Created a ${size_mb} MiB swap file on $MNT."
+}
+
 configure_system() {
   local encryption_hook group groups locale_pattern locale_escaped
 
@@ -648,6 +1424,7 @@ configure_system() {
   if ! grep -qE '[[:space:]]/[[:space:]]' "$MNT/etc/fstab"; then
     fail "Generated /etc/fstab does not contain a root filesystem."
   fi
+  create_swap_file
 
   # Time and hardware clock
   run_logged arch-chroot "$MNT" ln -sf "/usr/share/zoneinfo/$TIMEZONE_VALUE" /etc/localtime
@@ -834,6 +1611,290 @@ install_bootloader() {
 # Interactive flow
 # ---------------------------------------------------------------------------
 
+valid_custom_mountpoint() {
+  local mp="$1"
+  [[ "$mp" =~ ^/[A-Za-z0-9._/-]*$ ]] || return 1
+  [[ "$mp" == "/" || "$mp" != */ ]] || return 1
+  [[ "$mp" != *..* && "$mp" != *//* ]] || return 1
+  if [[ "$mp" != "/" ]]; then
+    case "$mp" in
+      /proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/run|/run/*|/mnt|/mnt/*|/media|/media/*)
+        return 1
+        ;;
+    esac
+  fi
+  return 0
+}
+
+collect_custom_create_layout() {
+  local index=0 mp size fs esp boot default_mp default_size
+  local -A seen_mp=()
+  local root_seen=0 boot_seen=0
+
+  PARTITION_LAYOUT="custom"
+  CUSTOM_WIPE_DISK="$DISK"
+  CUSTOM_DEVICES=()
+  CUSTOM_SIZES=()
+  CUSTOM_MOUNTPOINTS=()
+  CUSTOM_FILESYSTEMS=()
+  CUSTOM_FORMATS=()
+  CUSTOM_ESP=()
+  CUSTOM_BOOT=()
+
+  while true; do
+    index=$((index + 1))
+    if (( UEFI && ! boot_seen )); then
+      default_mp="/boot"
+      default_size="1GiB"
+    elif (( ! root_seen )); then
+      default_mp="/"
+      default_size="rest"
+    else
+      default_mp="/home"
+      default_size="rest"
+    fi
+    while true; do
+      if ! ask --title "Custom partition $index" --inputbox \
+        "Mountpoint for partition $index (for example /, /boot, /home):" \
+        10 72 "$default_mp"; then
+        cancel_install
+      fi
+      mp="$DIALOG_RESULT"
+      if ! valid_custom_mountpoint "$mp"; then
+        dialog_ui --title "Invalid mountpoint" --msgbox \
+          "Use an absolute path such as /, /boot or /home (no reserved system paths)." 9 66
+        continue
+      fi
+      if [[ -n "${seen_mp[$mp]:-}" ]]; then
+        dialog_ui --title "Duplicate mountpoint" --msgbox \
+          "The mountpoint $mp is already defined." 8 60
+        continue
+      fi
+      break
+    done
+
+    while true; do
+      if ! ask --title "Custom partition size" --inputbox \
+        "Size for $mp (for example 512MiB, 2GiB, or rest for the final partition):" \
+        10 72 "$default_size"; then
+        cancel_install
+      fi
+      size="$DIALOG_RESULT"
+      if [[ "$size" != "rest" && ! "$size" =~ ^[1-9][0-9]*(MiB|GiB)$ ]]; then
+        dialog_ui --title "Invalid size" --msgbox \
+          "Use a size such as 512MiB or 2GiB, or 'rest' for the final partition." 9 66
+        continue
+      fi
+      if [[ "$size" == "rest" && "$mp" != "/" ]] && (( ! root_seen )); then
+        dialog_ui --title "Partition order" --msgbox \
+          "Only the final partition may use 'rest'. Define the root (/) partition first or give this partition a fixed size." \
+          11 70
+        continue
+      fi
+      if [[ "$size" == "rest" && "$mp" == "/" ]] && (( UEFI && ! boot_seen )); then
+        dialog_ui --title "Partition order" --msgbox \
+          "Define the UEFI /boot ESP partition before using the rest of the disk for /." \
+          10 70
+        continue
+      fi
+      break
+    done
+
+    if (( UEFI )) && [[ "$mp" == "/boot" ]]; then
+      fs="vfat"
+      esp=1
+      boot=0
+    else
+      esp=0
+      fs="ext4"
+      if ! ask --title "Filesystem for $mp" --menu \
+        "Choose the filesystem for $mp:" 11 60 2 \
+        "ext4" "Reliable default" \
+        "btrfs" "Compression and snapshots"; then
+        cancel_install
+      fi
+      fs="$DIALOG_RESULT"
+      boot=0
+      if (( ! UEFI )) && [[ "$mp" == "/boot" ]]; then
+        boot=1
+      fi
+    fi
+
+    CUSTOM_DEVICES+=("")
+    CUSTOM_SIZES+=("$size")
+    CUSTOM_MOUNTPOINTS+=("$mp")
+    CUSTOM_FILESYSTEMS+=("$fs")
+    CUSTOM_FORMATS+=("1")
+    CUSTOM_ESP+=("$esp")
+    CUSTOM_BOOT+=("$boot")
+    seen_mp["$mp"]=1
+    if [[ "$mp" == "/" ]]; then
+      root_seen=1
+    fi
+    if [[ "$mp" == "/boot" ]]; then
+      boot_seen=1
+    fi
+
+    if (( UEFI && ! boot_seen )) || (( ! root_seen )); then
+      # Required partitions are still missing; continue automatically.
+      continue
+    fi
+    if [[ "$size" == "rest" ]]; then
+      break
+    fi
+    if ! confirm --title "Custom partition $index" --yesno \
+      "Add another partition to the layout?" 7 54; then
+      break
+    fi
+  done
+  log "Collected custom layout with ${#CUSTOM_MOUNTPOINTS[@]} partition(s) on $CUSTOM_WIPE_DISK."
+}
+
+collect_custom_existing_layout() {
+  local dev type size parent_name fstype current_fs mp fs fmt esp boot default_mp default_fs
+  local -a checklist=() selected=()
+  local -A seen_mp=()
+  local root_seen=0 boot_seen=0
+
+  PARTITION_LAYOUT="custom"
+  CUSTOM_WIPE_DISK=""
+  CUSTOM_DEVICES=()
+  CUSTOM_SIZES=()
+  CUSTOM_MOUNTPOINTS=()
+  CUSTOM_FILESYSTEMS=()
+  CUSTOM_FORMATS=()
+  CUSTOM_ESP=()
+  CUSTOM_BOOT=()
+
+  parent_name="${DISK#/dev/}"
+  while read -r dev type size; do
+    [[ "$type" == "part" ]] || continue
+    if [[ "$(lsblk -no PKNAME -- "$dev" 2>/dev/null | head -n 1 || true)" != "$parent_name" ]]; then
+      continue
+    fi
+    fstype="$(blkid -o value -s TYPE -- "$dev" 2>/dev/null | head -n 1 || true)"
+    checklist+=("$dev" "$size ${fstype:-unformatted}" "off")
+  done < <(lsblk -lnpo NAME,TYPE,SIZE)
+
+  if (( ${#checklist[@]} == 0 )); then
+    dialog_ui --title "No existing partitions" --msgbox \
+      "No existing partitions were found on $DISK. Use the custom-create option instead." 10 68
+    return 1
+  fi
+  if ! ask --title "Existing partitions" --checklist \
+    "Select the existing partitions on $DISK to use in the installation:" \
+    20 76 10 "${checklist[@]}"; then
+    cancel_install
+  fi
+  local selected_text="${DIALOG_RESULT//\"/}"
+  read -r -a selected <<<"$selected_text"
+  if (( ${#selected[@]} == 0 )); then
+    dialog_ui --title "No partitions selected" --msgbox \
+      "Select at least one partition to use." 8 56
+    return 1
+  fi
+
+  for dev in "${selected[@]}"; do
+    current_fs="$(blkid -o value -s TYPE -- "$dev" 2>/dev/null | head -n 1 || true)"
+    if (( UEFI && ! boot_seen )) && [[ "$current_fs" == "vfat" ]]; then
+      default_mp="/boot"
+    elif (( ! root_seen )); then
+      default_mp="/"
+    else
+      default_mp="/home"
+    fi
+    while true; do
+      if ! ask --title "Mountpoint for $dev" --inputbox \
+        "Mountpoint for $dev (one partition must be /):" 10 70 "$default_mp"; then
+        cancel_install
+      fi
+      mp="$DIALOG_RESULT"
+      if ! valid_custom_mountpoint "$mp"; then
+        dialog_ui --title "Invalid mountpoint" --msgbox \
+          "Use an absolute path such as /, /boot or /home (no reserved system paths)." 9 66
+        continue
+      fi
+      if [[ -n "${seen_mp[$mp]:-}" ]]; then
+        dialog_ui --title "Duplicate mountpoint" --msgbox \
+          "The mountpoint $mp is already defined." 8 60
+        continue
+      fi
+      break
+    done
+
+    if (( UEFI )) && [[ "$mp" == "/boot" ]]; then
+      default_fs="vfat"
+    elif [[ "$current_fs" == "ext4" || "$current_fs" == "btrfs" ]]; then
+      default_fs="$current_fs"
+    else
+      default_fs="ext4"
+    fi
+
+    while true; do
+      local -a fs_menu=()
+      local fs_count
+      if (( UEFI )) && [[ "$mp" == "/boot" ]]; then
+        fs_menu=("vfat" "FAT32 EFI system partition")
+      else
+        fs_menu=("ext4" "ext4 filesystem" "btrfs" "Btrfs filesystem")
+      fi
+      fs_count=$(( ${#fs_menu[@]} / 2 ))
+      if ! ask --title "Filesystem for $dev" --default-item "$default_fs" --menu \
+        "Choose the filesystem for $dev (current: ${current_fs:-none}):" \
+        12 64 "$fs_count" "${fs_menu[@]}"; then
+        cancel_install
+      fi
+      fs="$DIALOG_RESULT"
+      if [[ "$fs" == "vfat" ]] && { (( ! UEFI )) || [[ "$mp" != "/boot" ]]; }; then
+        dialog_ui --title "Invalid filesystem" --msgbox \
+          "FAT32 (vfat) is only supported for the UEFI ESP mounted at /boot." 9 68
+        continue
+      fi
+      if confirm --title "Format $dev" --defaultno --yesno \
+        "Format $dev as $fs?\n\nALL DATA ON $dev WILL BE PERMANENTLY ERASED." 9 64; then
+        fmt=1
+        break
+      fi
+      if [[ -z "$current_fs" ]]; then
+        dialog_ui --title "Format required" --msgbox \
+          "$dev has no filesystem. Choose Format to create one." 9 62
+        continue
+      fi
+      if [[ "$current_fs" != "$fs" ]]; then
+        dialog_ui --title "Filesystem mismatch" --msgbox \
+          "$dev currently contains $current_fs. Choose $current_fs or enable Format." 9 68
+        continue
+      fi
+      fmt=0
+      break
+    done
+
+    esp=0
+    boot=0
+    if (( UEFI )) && [[ "$mp" == "/boot" && "$fs" == "vfat" ]]; then
+      esp=1
+    fi
+    if (( ! UEFI )) && [[ "$mp" == "/boot" ]]; then
+      boot=1
+    fi
+
+    CUSTOM_DEVICES+=("$dev")
+    CUSTOM_SIZES+=("")
+    CUSTOM_MOUNTPOINTS+=("$mp")
+    CUSTOM_FILESYSTEMS+=("$fs")
+    CUSTOM_FORMATS+=("$fmt")
+    CUSTOM_ESP+=("$esp")
+    CUSTOM_BOOT+=("$boot")
+    seen_mp["$mp"]=1
+    if [[ "$mp" == "/" ]]; then
+      root_seen=1
+    elif [[ "$mp" == "/boot" ]]; then
+      boot_seen=1
+    fi
+  done
+  log "Collected custom existing-partition layout with ${#CUSTOM_DEVICES[@]} partition(s)."
+}
+
 collect_settings() {
   local -a disk_menu=()
   local flavor=""
@@ -846,11 +1907,11 @@ collect_settings() {
       *) fail "Unexpected flavour in /etc/archos/flavor: $DE" ;;
     esac
     dialog_ui --title "Welcome" --msgbox \
-      "ArchOS $DE installs completely offline from the packages on this ISO.\n\nThe selected disk will be erased completely." \
+      "ArchOS $DE installs completely offline from the packages on this ISO.\n\nAutomatic layouts erase the selected disk; custom layouts can erase it or reuse existing partitions." \
       12 72
   else
     dialog_ui --title "Welcome" --msgbox \
-      "ArchOS installs completely offline.\n\nChoose one desktop environment to install on the target system.\n\nThe selected disk will be erased completely." \
+      "ArchOS installs completely offline.\n\nChoose one desktop environment to install on the target system.\n\nAutomatic layouts erase the selected disk; custom layouts can reuse existing partitions." \
       14 72
 
     if ! ask --title "Desktop environment" --default-item xfce --menu \
@@ -873,7 +1934,7 @@ collect_settings() {
     disk_menu+=("${DISK_DEVICES[$i]}" "${DISK_LABELS[$i]}")
   done
   if ! ask --title "Select disk" --menu \
-    "Choose the disk to erase and install ArchOS on.\nThe live boot medium is not listed." \
+    "Choose the target disk for ArchOS.\nThe live boot medium is not listed." \
     15 74 6 "${disk_menu[@]}"; then
     cancel_install
   fi
@@ -888,6 +1949,36 @@ collect_settings() {
   if (( found == 0 )); then
     fail "Unexpected disk selection: $DISK"
   fi
+
+  local layout_choice=""
+  while true; do
+    if ! ask --title "Partitioning" --default-item wipe --menu \
+      "Choose how ArchOS should use $DISK:\n\nAutomatic layouts erase the disk. Custom layouts can erase and partition the disk or reuse existing partitions." \
+      16 78 3 \
+      "wipe" "Erase disk: automatic UEFI GPT / BIOS MBR layout" \
+      "custom-create" "Erase disk: create a custom partition layout" \
+      "custom-existing" "Reuse existing partitions on this disk (keep data or format)"; then
+      cancel_install
+    fi
+    layout_choice="$DIALOG_RESULT"
+    case "$layout_choice" in
+      wipe)
+        break
+        ;;
+      custom-create)
+        collect_custom_create_layout
+        break
+        ;;
+      custom-existing)
+        if collect_custom_existing_layout; then
+          break
+        fi
+        ;;
+      *)
+        fail "Unexpected partitioning selection: $layout_choice"
+        ;;
+    esac
+  done
 
   while true; do
     if ! ask --title "Hostname" --inputbox "Hostname (letters, digits and hyphens):" 10 64 "archos"; then
@@ -962,33 +2053,94 @@ collect_settings() {
   done
 }
 
+format_custom_layout_summary() {
+  local i dev mp fs size entry summary=""
+  for ((i = 0; i < ${#CUSTOM_DEVICES[@]}; i++)); do
+    dev="${CUSTOM_DEVICES[$i]:-}"
+    mp="${CUSTOM_MOUNTPOINTS[$i]:-}"
+    fs="${CUSTOM_FILESYSTEMS[$i]:-}"
+    size="${CUSTOM_SIZES[$i]:-}"
+    if [[ -n "$dev" ]]; then
+      if [[ "${CUSTOM_FORMATS[$i]:-0}" == "1" ]]; then
+        entry="$mp $dev ($fs, format/erase)"
+      else
+        entry="$mp $dev ($fs, keep existing data)"
+      fi
+    else
+      entry="$mp new $size partition ($fs, format/erase)"
+    fi
+    if [[ "${CUSTOM_ESP[$i]:-0}" == "1" ]]; then
+      entry+=" [ESP]"
+    fi
+    if [[ "${CUSTOM_BOOT[$i]:-0}" == "1" ]]; then
+      entry+=" [boot]"
+    fi
+    summary+="\n  - $entry"
+  done
+  printf '%s' "$summary"
+}
+
 show_summary_and_confirm() {
   local desktop_label="Xfce"
   local firmware_label="BIOS (MBR)"
   local layout_label="MBR, one ext4 root partition"
+  local root_fs_label="ext4"
+  local confirm_text custom_warning custom_summary
 
   if [[ "$DE" == "cinnamon" ]]; then
     desktop_label="Cinnamon"
   fi
-  if (( UEFI )); then
-    firmware_label="UEFI (GPT)"
-    layout_label="GPT, 1 GiB FAT32 ESP mounted at /boot + ext4 root"
-  elif (( LUKS )); then
-    layout_label="MBR, 1 GiB ext4 /boot + ext4 root"
+  if [[ "$USE_BTRFS" == "1" ]]; then
+    root_fs_label="Btrfs (with @ and @home subvolumes)"
   fi
-  if (( LUKS )); then
-    layout_label+=" (root is LUKS2 encrypted)"
+  if [[ "$PARTITION_LAYOUT" == "custom" ]]; then
+    if (( UEFI )); then
+      firmware_label="UEFI (GPT)"
+    else
+      firmware_label="BIOS (MBR)"
+    fi
+    custom_summary="$(format_custom_layout_summary)"
+    layout_label="Custom layout:$custom_summary"
+    if (( LUKS )); then
+      layout_label+="\n  - root is LUKS2 encrypted"
+    fi
+    if [[ -n "$CUSTOM_WIPE_DISK" ]]; then
+      custom_warning="WARNING: THE ENTIRE DISK $CUSTOM_WIPE_DISK WILL BE PERMANENTLY ERASED."
+    else
+      custom_warning="WARNING: DATA ON PARTITIONS MARKED 'format/erase' WILL BE PERMANENTLY ERASED. PARTITIONS MARKED 'keep existing data' ARE PRESERVED."
+    fi
+    confirm_text="Review the installation settings:\n\nDisk:      $DISK\nFirmware:  $firmware_label\nLayout:    $layout_label\nDesktop:   $desktop_label (only this desktop will be installed)\nKernel:    linux-zen\nHostname:  $HOSTNAME_VALUE\nUser:      $USERNAME_VALUE\nLocale:    $LOCALE_VALUE\nTimezone:  $TIMEZONE_VALUE\n\n$custom_warning\n\nProceed with the installation?"
+  else
+    if (( UEFI )); then
+      firmware_label="UEFI (GPT)"
+      layout_label="GPT, 1 GiB FAT32 ESP mounted at /boot + $root_fs_label root"
+    elif (( LUKS )); then
+      layout_label="MBR, 1 GiB ext4 /boot + $root_fs_label root"
+    else
+      layout_label="MBR, one $root_fs_label root partition"
+    fi
+    if (( LUKS )); then
+      layout_label+=" (root is LUKS2 encrypted)"
+    fi
+    confirm_text="Review the installation settings:\n\nDisk:      $DISK\nFirmware:  $firmware_label\nLayout:    $layout_label\nDesktop:   $desktop_label (only this desktop will be installed)\nKernel:    linux-zen\nHostname:  $HOSTNAME_VALUE\nUser:      $USERNAME_VALUE\nLocale:    $LOCALE_VALUE\nTimezone:  $TIMEZONE_VALUE\n\nWARNING: EVERYTHING ON $DISK WILL BE PERMANENTLY ERASED.\n\nProceed with the installation?"
   fi
 
   if ! confirm --title "Confirm installation" --defaultno --yesno \
-    "Review the installation settings:\n\nDisk:      $DISK\nFirmware:  $firmware_label\nLayout:    $layout_label\nDesktop:   $desktop_label (only this desktop will be installed)\nKernel:    linux-zen\nHostname:  $HOSTNAME_VALUE\nUser:      $USERNAME_VALUE\nLocale:    $LOCALE_VALUE\nTimezone:  $TIMEZONE_VALUE\n\nWARNING: EVERYTHING ON $DISK WILL BE PERMANENTLY ERASED.\n\nProceed with the installation?" \
-    24 76; then
+    "$confirm_text" 28 82; then
     cancel_install
   fi
 }
 
 run_installation() {
-  info "Partitioning and formatting $DISK...\n\nThis permanently erases the disk."
+  if [[ "$PARTITION_LAYOUT" == "custom" ]]; then
+    if [[ -n "$CUSTOM_WIPE_DISK" ]]; then
+      info "Preparing the custom layout...\n\n$CUSTOM_WIPE_DISK will be erased and new partitions created as confirmed."
+    else
+      info "Preparing the custom layout...\n\nPartitions marked for formatting will be erased as confirmed."
+    fi
+  else
+    info "Partitioning and formatting $DISK...\n\nThis permanently erases the disk."
+  fi
   partition_disk
 
   info "Copying shared packages from the live system...\n\nThis can take several minutes."
@@ -1036,10 +2188,25 @@ install_online_extras() {
 # Non-interactive settings file used by the GTK installer frontend.
 # Supported keys: DE, DISK, UEFI, HOSTNAME, USERNAME, USER_PASSWORD,
 # LOCALE, TIMEZONE, ONLINE_EXTRAS, LUKS, LUKS_PASSWORD, SERIAL_CONSOLE.
+# Custom partitioning additionally accepts PARTITION_LAYOUT='custom',
+# CUSTOM_WIPE_DISK, and the parallel CUSTOM_* arrays documented in README.md.
 # Shell-quoted values are supported.
 load_config() {
   local config="$1"
   [[ -f "$config" ]] || fail "Installer configuration file not found: $config"
+  # Reset custom layout state so a config file that omits custom keys cannot
+  # inherit stale arrays from the environment.
+  PARTITION_LAYOUT="wipe"
+  CUSTOM_WIPE_DISK=""
+  CUSTOM_DEVICES=()
+  CUSTOM_SIZES=()
+  CUSTOM_MOUNTPOINTS=()
+  CUSTOM_FILESYSTEMS=()
+  CUSTOM_FORMATS=()
+  CUSTOM_ESP=()
+  CUSTOM_BOOT=()
+  USE_BTRFS=0
+  SWAP_SIZE_MB=4096
   # shellcheck disable=SC1090
   source "$config"
 
@@ -1055,6 +2222,10 @@ load_config() {
   LUKS="${LUKS:-0}"
   LUKS_PASSWORD="${LUKS_PASSWORD:-}"
   SERIAL_CONSOLE="${SERIAL_CONSOLE:-0}"
+  PARTITION_LAYOUT="${PARTITION_LAYOUT:-wipe}"
+  CUSTOM_WIPE_DISK="${CUSTOM_WIPE_DISK:-}"
+  USE_BTRFS="${USE_BTRFS:-0}"
+  SWAP_SIZE_MB="${SWAP_SIZE_MB:-4096}"
   case "$LUKS" in
     0|1) ;;
     *) fail "Invalid LUKS flag in installer configuration: $LUKS" ;;
@@ -1063,6 +2234,16 @@ load_config() {
     0|1) ;;
     *) fail "Invalid SERIAL_CONSOLE flag in installer configuration: $SERIAL_CONSOLE" ;;
   esac
+  case "$UEFI" in
+    0|1) ;;
+    *) fail "Invalid UEFI flag in installer configuration: $UEFI" ;;
+  esac
+  case "$USE_BTRFS" in
+    0|1) ;;
+    *) fail "Invalid USE_BTRFS flag in installer configuration: $USE_BTRFS" ;;
+  esac
+  [[ "$SWAP_SIZE_MB" =~ ^[0-9]+$ ]] ||
+    fail "Invalid SWAP_SIZE_MB value in installer configuration: $SWAP_SIZE_MB"
   if (( LUKS )) && [[ -z "$LUKS_PASSWORD" ]]; then
     fail "Missing LUKS passphrase in installer configuration"
   fi
@@ -1077,7 +2258,26 @@ load_config() {
     [[ "$DE" == "$flavor" ]] ||
       fail "Desktop $DE does not match this $flavor ISO"
   fi
-  [[ -b "$DISK" ]] || fail "Invalid target disk in installer configuration: $DISK"
+  case "$PARTITION_LAYOUT" in
+    wipe)
+      [[ -b "$DISK" ]] || fail "Invalid target disk in installer configuration: $DISK"
+      DISK="$(readlink -f -- "$DISK")"
+      [[ -b "$DISK" ]] || fail "Invalid target disk in installer configuration: $DISK"
+      local disk_type
+      disk_type="$(lsblk -dno TYPE -- "$DISK" 2>/dev/null | head -n 1 || true)"
+      [[ "$disk_type" == "disk" ]] ||
+        fail "Target disk must be a whole disk, not $disk_type: $DISK"
+      if [[ -n "$LIVE_DISK" && "$DISK" == "$LIVE_DISK" ]]; then
+        fail "Refusing to erase the live boot disk: $DISK"
+      fi
+      ;;
+    custom)
+      validate_custom_layout
+      ;;
+    *)
+      fail "Invalid PARTITION_LAYOUT in installer configuration: $PARTITION_LAYOUT"
+      ;;
+  esac
   valid_hostname "$HOSTNAME_VALUE" || fail "Invalid hostname in installer configuration: $HOSTNAME_VALUE"
   [[ "$USERNAME_VALUE" =~ ^[a-z_][a-z0-9_-]*$ ]] ||
     fail "Invalid username in installer configuration: $USERNAME_VALUE"
@@ -1085,11 +2285,7 @@ load_config() {
   [[ "$TIMEZONE_VALUE" == /* ]] && TIMEZONE_VALUE="${TIMEZONE_VALUE#/}"
   [[ -f "/usr/share/zoneinfo/$TIMEZONE_VALUE" ]] ||
     fail "Invalid timezone in installer configuration: $TIMEZONE_VALUE"
-  case "$UEFI" in
-    0|1) ;;
-    *) fail "Invalid UEFI flag in installer configuration: $UEFI" ;;
-  esac
-  log "Loaded GUI installer configuration for $DE on $DISK (UEFI=$UEFI)."
+  log "Loaded GUI installer configuration for $DE on $DISK (UEFI=$UEFI, layout=$PARTITION_LAYOUT)."
 }
 
 main() {
@@ -1133,6 +2329,9 @@ main() {
     exit 0
   fi
   collect_settings
+  if [[ "$PARTITION_LAYOUT" == "custom" ]]; then
+    validate_custom_layout
+  fi
   show_summary_and_confirm
   run_installation
 
