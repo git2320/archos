@@ -61,10 +61,11 @@ as_root test -f /etc/udev/rules.d/80-archos-wifi-recover.rules ||
 for unit in bluetooth.service ModemManager.service archos-wifi-recover.service; do
   systemctl is-enabled --quiet "$unit" || fail "installed service is not enabled: $unit"
 done
-systemctl is-active --quiet bluetooth.service ||
-  fail "Bluetooth service is not active on the installed system"
 systemctl is-active --quiet ModemManager.service ||
   fail "ModemManager service is not active on the installed system"
+# Bluetooth may be skipped by systemd when the VM has no Bluetooth hardware.
+! systemctl is-failed --quiet bluetooth.service ||
+  fail "bluetooth.service failed on the installed system"
 ! systemctl is-failed --quiet archos-wifi-recover.service ||
   fail "archos-wifi-recover.service failed on the installed system"
 as_root /usr/local/bin/archos-wifi-recover >/dev/null ||

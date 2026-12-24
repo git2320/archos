@@ -271,11 +271,13 @@ ok "zswap is disabled"
 
 wait_for "zram swap is active" 30 zram_swap_active
 wait_for "NetworkManager is active" 60 networkmanager_active
-wait_for "Bluetooth service is active" 30 systemctl is-active --quiet bluetooth.service
 wait_for "ModemManager service is active" 30 systemctl is-active --quiet ModemManager.service
 for unit in bluetooth.service ModemManager.service archos-wifi-recover.service; do
   systemctl is-enabled --quiet "$unit" || fail "live service is not enabled: $unit"
 done
+# Bluetooth may be skipped by systemd when the VM has no Bluetooth hardware.
+! systemctl is-failed --quiet bluetooth.service ||
+  fail "bluetooth.service failed in the live image"
 ! systemctl is-failed --quiet archos-wifi-recover.service ||
   fail "archos-wifi-recover.service failed in the live image"
 sudo -n /usr/local/bin/archos-wifi-recover >/dev/null ||
