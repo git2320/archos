@@ -39,6 +39,30 @@ for pkg in linux-zen networkmanager zram-generator lightdm btrfs-progs; do
 done
 ok "core installed packages are present"
 
+hardware_packages=(
+  blueman bluez bluez-utils modemmanager usb_modeswitch usbutils
+  exfatprogs ntfs-3g f2fs-tools xfsprogs udftools jfsutils mdadm lvm2
+  bolt power-profiles-daemon sof-firmware alsa-firmware
+  vulkan-intel vulkan-radeon intel-media-driver xf86-video-amdgpu
+  linux-firmware-realtek
+)
+for pkg in "${hardware_packages[@]}"; do
+  pacman -Q "$pkg" >/dev/null 2>&1 || fail "installed hardware package is missing: $pkg"
+done
+for cmd in \
+  blueman-manager bluetoothctl boltctl iw lsusb lspci lvm mdadm \
+  mkfs.exfat mkfs.f2fs mkfs.xfs mmcli ntfs-3g usb_modeswitch xfs_repair; do
+  command -v "$cmd" >/dev/null 2>&1 || fail "installed hardware tool is missing: $cmd"
+done
+for unit in bluetooth.service ModemManager.service; do
+  systemctl is-enabled --quiet "$unit" || fail "installed service is not enabled: $unit"
+done
+systemctl is-active --quiet bluetooth.service ||
+  fail "Bluetooth service is not active on the installed system"
+systemctl is-active --quiet ModemManager.service ||
+  fail "ModemManager service is not active on the installed system"
+ok "connectivity, audio, storage and graphics hardware support is present"
+
 actual_root_fs="$(findmnt -no FSTYPE /)"
 [[ "$actual_root_fs" == "$expected_root_fs" ]] ||
   fail "root filesystem is $actual_root_fs, expected $expected_root_fs"

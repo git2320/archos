@@ -163,6 +163,11 @@ live_packages=(
   gtk4 libadwaita python-cairo python-gobject
   paru appimagelauncher libpng12
   networkmanager zram-generator
+  blueman bluez bluez-utils modemmanager usb_modeswitch usbutils
+  exfatprogs ntfs-3g f2fs-tools xfsprogs udftools jfsutils mdadm lvm2
+  bolt power-profiles-daemon sof-firmware alsa-firmware
+  vulkan-intel vulkan-radeon intel-media-driver xf86-video-amdgpu
+  linux-firmware-realtek
 )
 if [[ "$FLAVOR" == "xfce" ]]; then
   live_packages+=(
@@ -209,6 +214,11 @@ for cmd in \
 done
 [[ ! -e /usr/share/archos-installer/disk_utility_widget.py ]] ||
   fail "legacy direct disk-mutating frontend widget is still present"
+for cmd in \
+  blueman-manager bluetoothctl boltctl iw lsusb lspci lvm mdadm \
+  mkfs.exfat mkfs.f2fs mkfs.xfs mmcli ntfs-3g usb_modeswitch xfs_repair; do
+  command -v "$cmd" >/dev/null 2>&1 || fail "required hardware tool is missing: $cmd"
+done
 if [[ "$FLAVOR" == "xfce" ]]; then
   command -v brave >/dev/null 2>&1 || fail "Brave browser is missing from the Xfce flavour"
   [[ -f /home/archos/.config/mimeapps.list ]] ||
@@ -256,6 +266,12 @@ ok "zswap is disabled"
 
 wait_for "zram swap is active" 30 zram_swap_active
 wait_for "NetworkManager is active" 60 networkmanager_active
+wait_for "Bluetooth service is active" 30 systemctl is-active --quiet bluetooth.service
+wait_for "ModemManager service is active" 30 systemctl is-active --quiet ModemManager.service
+for unit in bluetooth.service ModemManager.service; do
+  systemctl is-enabled --quiet "$unit" || fail "live service is not enabled: $unit"
+done
+ok "connectivity services are ready"
 wait_for "LightDM is active" 180 lightdm_active
 
 for ((attempt = 1; attempt <= 180; attempt++)); do

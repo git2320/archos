@@ -44,9 +44,15 @@ offline to disk.
   performance tuning (zram with zstd, swappiness, CFS bandwidth slice, TCP
   FIN timeout, console log level, NMI watchdog, file descriptor limits, and
   zswap disabled).
-- **Small image:** `linux-zen`, all `linux-firmware` packages, and the largest
-  shared/desktop packages are copied from the live root filesystem by the
-  installer instead of being duplicated in the offline repository.
+- **Hardware and connectivity support:** the kernel's default `linux-firmware`
+  set, NetworkManager/wpa_supplicant, BlueZ with the Blueman applet,
+  ModemManager and `usb_modeswitch` for WWAN/USB modems, `usbutils`/`pciutils`,
+  exFAT/NTFS/F2FS/XFS/UDF/JFS/LVM/RAID tools, Sound Open Firmware and ALSA
+  firmware, and common Intel/AMD Vulkan and VA-API drivers.
+- **Small image:** `linux-zen`, all `linux-firmware` packages, hardware
+  support packages, and the largest shared/desktop packages are copied from
+  the live root filesystem by the installer instead of being duplicated in the
+  offline repository.
 
 ## Live credentials
 
@@ -243,6 +249,7 @@ packages/                package manifests
   target-xfce.list       packages installed only for Xfce
   target-cinnamon.list   packages installed only for Cinnamon
   shared-from-live.list  packages copied from the live rootfs by the installer
+  shared-from-live-xfce.list      Xfce-only packages copied from live rootfs
   shared-from-live-cinnamon.list  Cinnamon-only packages copied from live rootfs
   live-only.list         packages present only in the live environment
 scripts/

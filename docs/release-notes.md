@@ -42,6 +42,12 @@ backend-only disk workflow on top of the existing two-flavour offline ISO.
   root swap file (4 GiB by default), including Btrfs-compatible allocation.
 - `btrfs-progs` is installed on the target and included in the live image and
   offline repository.
+- **Hardware support:** the live image and installed target include the default
+  `linux-firmware` packages, BlueZ/Blueman, ModemManager with `usb_modeswitch`,
+  `usbutils`, exFAT/NTFS/F2FS/XFS/UDF/JFS/LVM/RAID tools, Thunderbolt and
+  power-profile support, Sound Open Firmware/ALSA firmware, and common
+  Intel/AMD Vulkan and VA-API drivers. Bluetooth and ModemManager services are
+  enabled.
 - Optional LUKS2 root encryption, target configuration with locale, timezone,
   hostname, user account, wheel `sudo`, NetworkManager, LightDM, and GRUB for
   both BIOS and UEFI systems.

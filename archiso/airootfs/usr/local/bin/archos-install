@@ -1536,6 +1536,7 @@ EOF
 
   # Services
   run_logged arch-chroot "$MNT" systemctl enable NetworkManager.service
+  run_logged arch-chroot "$MNT" systemctl enable bluetooth.service ModemManager.service
   run_logged arch-chroot "$MNT" systemctl enable lightdm.service
   run_logged arch-chroot "$MNT" systemctl set-default graphical.target
   if (( SERIAL_CONSOLE )); then
