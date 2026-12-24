@@ -156,7 +156,7 @@ done
 ok "all shared live packages are installed"
 
 for cmd in \
-  arch-chroot dialog efibootmgr genfstab grub-install lsblk mkfs.ext4 mkfs.fat \
+  arch-chroot cryptsetup dialog efibootmgr genfstab grub-install lsblk mkfs.ext4 mkfs.fat \
   mkinitcpio parted partprobe pacstrap pv sudo sync udevadm useradd visudo wipefs; do
   command -v "$cmd" >/dev/null 2>&1 || fail "required live command is missing: $cmd"
 done

@@ -30,6 +30,12 @@ LOCALE_VALUE=""
 TIMEZONE_VALUE=""
 ROOT_PART=""
 ESP_PART=""
+BOOT_PART=""
+ROOT_DEVICE=""
+LUKS=0
+LUKS_PASSWORD=""
+LUKS_UUID=""
+SERIAL_CONSOLE=0
 ONLINE_EXTRAS=""
 FAILURE_SHOWN=0
 ARCHOS_CONFIG_MODE=0
@@ -102,6 +108,9 @@ cleanup_mounts() {
   if mountpoint -q "$MNT" 2>/dev/null; then
     umount -R "$MNT" >>"$LOG_FILE" 2>&1 || umount -lR "$MNT" >>"$LOG_FILE" 2>&1
   fi
+  if (( LUKS )) && [[ -e /dev/mapper/archos_root ]]; then
+    cryptsetup close archos_root >>"$LOG_FILE" 2>&1 || true
+  fi
 }
 
 # shellcheck disable=SC2329 # Installed as the EXIT trap.
@@ -168,7 +177,7 @@ valid_timezone() {
 
 require_commands() {
   local cmd
-  for cmd in awk arch-chroot blkid cp date dialog findmnt genfstab grep lsblk \
+  for cmd in awk arch-chroot blkid cp cryptsetup date dialog findmnt genfstab grep lsblk \
              mkdir mkfs.ext4 mkfs.fat mount mountpoint parted partprobe pacstrap \
              rm sed sleep sort stat sync tail tr udevadm umount useradd visudo wipefs; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
@@ -283,6 +292,33 @@ partition_disk() {
     if ! run_logged mkfs.fat -F 32 -n ESP "$ESP_PART"; then
       fail "Could not create the FAT32 EFI system partition on $ESP_PART."
     fi
+  elif (( LUKS )); then
+    # GRUB cannot reliably read a LUKS2 /boot on BIOS systems, so keep a small
+    # unencrypted /boot partition and encrypt only the root partition.
+    if ! run_logged parted -s "$DISK" \
+      mklabel msdos \
+      mkpart primary ext4 1MiB 1025MiB \
+      set 1 boot on \
+      mkpart primary ext4 1025MiB 100%; then
+      fail "Could not create the encrypted MBR partition layout on $DISK."
+    fi
+    BOOT_PART="$(part_path "$DISK" 1)"
+    ROOT_PART="$(part_path "$DISK" 2)"
+
+    run_logged partprobe "$DISK" || true
+    run_logged udevadm settle --timeout=15 || true
+    if [[ ! -b "$BOOT_PART" || ! -b "$ROOT_PART" ]]; then
+      sleep 2
+      run_logged partprobe "$DISK" || true
+      run_logged udevadm settle --timeout=15 || true
+    fi
+    if [[ ! -b "$BOOT_PART" || ! -b "$ROOT_PART" ]]; then
+      fail "New partitions ($BOOT_PART, $ROOT_PART) did not appear after partitioning."
+    fi
+
+    if ! run_logged mkfs.ext4 -F -L ARCHOS_BOOT "$BOOT_PART"; then
+      fail "Could not create the ext4 /boot filesystem on $BOOT_PART."
+    fi
   else
     if ! run_logged parted -s "$DISK" \
       mklabel msdos \
@@ -304,18 +340,42 @@ partition_disk() {
     fi
   fi
 
-  if ! run_logged mkfs.ext4 -F -L ARCHOS_ROOT "$ROOT_PART"; then
-    fail "Could not create the ext4 root filesystem on $ROOT_PART."
+  if (( LUKS )); then
+    [[ -n "$LUKS_PASSWORD" ]] || fail "LUKS encryption was requested without a passphrase."
+    log "Formatting $ROOT_PART as LUKS2..."
+    if ! printf '%s' "$LUKS_PASSWORD" |
+      cryptsetup luksFormat --type luks2 --batch-mode --key-file - "$ROOT_PART" \
+      >>"$LOG_FILE" 2>&1; then
+      fail "Could not format $ROOT_PART as LUKS2."
+    fi
+    if ! printf '%s' "$LUKS_PASSWORD" |
+      cryptsetup open "$ROOT_PART" archos_root --key-file - >>"$LOG_FILE" 2>&1; then
+      fail "Could not open the encrypted root partition."
+    fi
+    LUKS_UUID="$(cryptsetup luksUUID "$ROOT_PART" 2>/dev/null || true)"
+    [[ -n "$LUKS_UUID" ]] || fail "Could not read the LUKS UUID of $ROOT_PART."
+    ROOT_DEVICE="/dev/mapper/archos_root"
+  else
+    ROOT_DEVICE="$ROOT_PART"
   fi
 
-  if ! run_logged mount "$ROOT_PART" "$MNT"; then
-    fail "Could not mount $ROOT_PART on $MNT."
+  if ! run_logged mkfs.ext4 -F -L ARCHOS_ROOT "$ROOT_DEVICE"; then
+    fail "Could not create the ext4 root filesystem on $ROOT_DEVICE."
+  fi
+
+  if ! run_logged mount "$ROOT_DEVICE" "$MNT"; then
+    fail "Could not mount $ROOT_DEVICE on $MNT."
   fi
 
   if (( UEFI )); then
     run_logged mkdir -p "$MNT/boot"
     if ! run_logged mount "$ESP_PART" "$MNT/boot"; then
       fail "Could not mount the EFI system partition on $MNT/boot."
+    fi
+  elif [[ -n "$BOOT_PART" ]]; then
+    run_logged mkdir -p "$MNT/boot"
+    if ! run_logged mount "$BOOT_PART" "$MNT/boot"; then
+      fail "Could not mount the /boot partition on $MNT/boot."
     fi
   fi
 }
@@ -645,6 +705,15 @@ EOF
   # Garuda-inspired performance settings
   copy_tuning_configs
 
+  # Add the encrypt hook before building the target initramfs so LUKS2 roots
+  # are unlocked at boot.
+  if (( LUKS )); then
+    sed -i -E 's/^HOOKS=\((.*)\bblock\b(.*)\)$/HOOKS=(\1block encrypt\2)/' \
+      "$MNT/etc/mkinitcpio.conf" >>"$LOG_FILE" 2>&1 || true
+    grep -qw encrypt "$MNT/etc/mkinitcpio.conf" ||
+      fail "Could not add the encrypt hook to /etc/mkinitcpio.conf"
+  fi
+
   # Kernel, firmware and initramfs
   verify_shared_from_live
   install_kernel_and_initramfs
@@ -662,6 +731,9 @@ EOF
   run_logged arch-chroot "$MNT" systemctl enable NetworkManager.service
   run_logged arch-chroot "$MNT" systemctl enable lightdm.service
   run_logged arch-chroot "$MNT" systemctl set-default graphical.target
+  if (( SERIAL_CONSOLE )); then
+    run_logged arch-chroot "$MNT" systemctl enable serial-getty@ttyS0.service
+  fi
   if ! run_logged arch-chroot "$MNT" systemctl --global enable pipewire.service pipewire-pulse.service wireplumber.service; then
     fail "Could not enable the PipeWire user services."
   fi
@@ -675,12 +747,25 @@ install_bootloader() {
   local grub_default="$MNT/etc/default/grub"
 
   if [[ -f "$grub_default" ]]; then
+    local grub_cmdline="loglevel=3 quiet"
+    if (( SERIAL_CONSOLE )); then
+      grub_cmdline+=" console=tty0 console=ttyS0,115200"
+    fi
     sed -i \
       -e 's|^GRUB_DISTRIBUTOR=.*|GRUB_DISTRIBUTOR="ArchOS"|' \
       -e 's|^GRUB_TIMEOUT=.*|GRUB_TIMEOUT=5|' \
-      -e 's|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT="loglevel=3 quiet"|' \
+      -e "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"$grub_cmdline\"|" \
       -e 's|^#\?GRUB_DISABLE_OS_PROBER=.*|GRUB_DISABLE_OS_PROBER=false|' \
       "$grub_default"
+    if (( LUKS )); then
+      if grep -q '^GRUB_CMDLINE_LINUX=' "$grub_default"; then
+        sed -i "s|^GRUB_CMDLINE_LINUX=.*|GRUB_CMDLINE_LINUX=\"cryptdevice=UUID=$LUKS_UUID:archos_root\"|" \
+          "$grub_default"
+      else
+        printf '\nGRUB_CMDLINE_LINUX="cryptdevice=UUID=%s:archos_root"\n' "$LUKS_UUID" \
+          >>"$grub_default"
+      fi
+    fi
   fi
 
   if (( UEFI )); then
@@ -856,6 +941,11 @@ show_summary_and_confirm() {
   if (( UEFI )); then
     firmware_label="UEFI (GPT)"
     layout_label="GPT, 1 GiB FAT32 ESP mounted at /boot + ext4 root"
+  elif (( LUKS )); then
+    layout_label="MBR, 1 GiB ext4 /boot + ext4 root"
+  fi
+  if (( LUKS )); then
+    layout_label+=" (root is LUKS2 encrypted)"
   fi
 
   if ! confirm --title "Confirm installation" --defaultno --yesno \
@@ -913,7 +1003,8 @@ install_online_extras() {
 
 # Non-interactive settings file used by the GTK installer frontend.
 # Supported keys: DE, DISK, UEFI, HOSTNAME, USERNAME, USER_PASSWORD,
-# LOCALE, TIMEZONE, ONLINE_EXTRAS. Shell-quoted values are supported.
+# LOCALE, TIMEZONE, ONLINE_EXTRAS, LUKS, LUKS_PASSWORD, SERIAL_CONSOLE.
+# Shell-quoted values are supported.
 load_config() {
   local config="$1"
   [[ -f "$config" ]] || fail "Installer configuration file not found: $config"
@@ -929,6 +1020,20 @@ load_config() {
   TIMEZONE_VALUE="${TIMEZONE:-UTC}"
   UEFI="${UEFI:-0}"
   ONLINE_EXTRAS="${ONLINE_EXTRAS:-}"
+  LUKS="${LUKS:-0}"
+  LUKS_PASSWORD="${LUKS_PASSWORD:-}"
+  SERIAL_CONSOLE="${SERIAL_CONSOLE:-0}"
+  case "$LUKS" in
+    0|1) ;;
+    *) fail "Invalid LUKS flag in installer configuration: $LUKS" ;;
+  esac
+  case "$SERIAL_CONSOLE" in
+    0|1) ;;
+    *) fail "Invalid SERIAL_CONSOLE flag in installer configuration: $SERIAL_CONSOLE" ;;
+  esac
+  if (( LUKS )) && [[ -z "$LUKS_PASSWORD" ]]; then
+    fail "Missing LUKS passphrase in installer configuration"
+  fi
 
   case "$DE" in
     xfce|cinnamon) ;;

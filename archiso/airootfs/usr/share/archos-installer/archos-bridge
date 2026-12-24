@@ -82,6 +82,16 @@ if [[ "$(tr -d '[:space:]' <"$CONFIG_DIR/install_online_extras" 2>/dev/null || t
   online_extras="vlc firefox"
 fi
 
+luks=0
+luks_password=""
+if [[ -f "$CONFIG_DIR/archos-encryption.conf" ]]; then
+  # shellcheck disable=SC1090,SC1091
+  source "$CONFIG_DIR/archos-encryption.conf"
+  luks="${LUKS:-0}"
+  luks_password="${LUKS_PASSWORD:-}"
+fi
+[[ "$luks" == "1" && -n "$luks_password" ]] || luks=0
+
 {
   printf 'DE=%s\n' "$(quote "$de")"
   printf 'DISK=%s\n' "$(quote "$disk")"
@@ -92,6 +102,8 @@ fi
   printf 'LOCALE=%s\n' "$(quote "$locale")"
   printf 'TIMEZONE=%s\n' "$(quote "$timezone")"
   printf 'ONLINE_EXTRAS=%s\n' "$(quote "$online_extras")"
+  printf 'LUKS=%s\n' "$luks"
+  printf 'LUKS_PASSWORD=%s\n' "$(quote "$luks_password")"
 } >"$INSTALL_CONF"
 chmod 0600 "$INSTALL_CONF"
 

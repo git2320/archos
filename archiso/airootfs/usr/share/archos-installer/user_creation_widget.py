@@ -201,7 +201,35 @@ class UserCreationWidget(Gtk.Box):
         self.hostname_error.set_max_width_chars(50)
         self.hostname_error.set_visible(False)
         hostname_box.append(self.hostname_error)
-        
+
+        # --- LUKS2 Encryption Section ---
+        encrypt_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        system_section.append(encrypt_box)
+        encrypt_toggle = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        encrypt_box.append(encrypt_toggle)
+        encrypt_label = Gtk.Label(label="Encrypt root filesystem (LUKS2)", xalign=0)
+        encrypt_toggle.append(encrypt_label)
+        self.encrypt_switch = Gtk.Switch()
+        self.encrypt_switch.set_halign(Gtk.Align.END)
+        encrypt_toggle.append(self.encrypt_switch)
+        self.encrypt_switch.connect("state-set", self.on_encrypt_toggled)
+
+        self.luks_fields_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.luks_fields_box.set_visible(False)
+        encrypt_box.append(self.luks_fields_box)
+        self.luks_password_entry = Gtk.PasswordEntry()
+        self.luks_password_entry.set_placeholder_text("Disk encryption passphrase")
+        self.luks_password_entry.connect("changed", self.validate_fields)
+        self.luks_fields_box.append(self.luks_password_entry)
+        self.repeat_luks_password_entry = Gtk.PasswordEntry()
+        self.repeat_luks_password_entry.set_placeholder_text("Repeat encryption passphrase")
+        self.repeat_luks_password_entry.connect("changed", self.validate_fields)
+        self.luks_fields_box.append(self.repeat_luks_password_entry)
+        self.luks_error = Gtk.Label(xalign=0)
+        self.luks_error.add_css_class("error")
+        self.luks_error.set_visible(False)
+        self.luks_fields_box.append(self.luks_error)
+
         # --- Root Account Section ---
         root_section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         form_box.append(root_section)
@@ -417,6 +445,12 @@ class UserCreationWidget(Gtk.Box):
         
         return True, ""
     
+    def on_encrypt_toggled(self, switch, state):
+        """Show or hide LUKS2 passphrase fields."""
+        self.luks_fields_box.set_visible(state)
+        self.validate_fields()
+        return False
+
     def validate_fields(self, widget=None):
         """Validate all form fields and update UI accordingly."""
         self.validation_errors.clear()
@@ -519,6 +553,25 @@ class UserCreationWidget(Gtk.Box):
                 # Both root password fields are empty
                 self.root_password_match_error.set_visible(False)
         
+        # Validate LUKS2 passphrase when encryption is enabled
+        if self.encrypt_switch.get_active():
+            luks_pw = self.luks_password_entry.get_text()
+            repeat_luks_pw = self.repeat_luks_password_entry.get_text()
+            if not luks_pw:
+                self.luks_error.set_text("Enter a disk encryption passphrase")
+                self.luks_error.set_visible(True)
+                self.validation_errors.add("no_luks_password")
+                all_valid = False
+            elif luks_pw != repeat_luks_pw:
+                self.luks_error.set_text("Encryption passphrases do not match")
+                self.luks_error.set_visible(True)
+                self.validation_errors.add("luks_password_mismatch")
+                all_valid = False
+            else:
+                self.luks_error.set_visible(False)
+        else:
+            self.luks_error.set_visible(False)
+
         # Check if required fields are filled
         if not self.fullname_entry.get_text():
             self.validation_errors.add("no_fullname")
@@ -638,7 +691,16 @@ class UserCreationWidget(Gtk.Box):
                 f.write(f"USERNAME={shlex.quote(user_data['username'])}\n")
                 f.write(f"USER_PASSWORD={shlex.quote(self.password_entry.get_text())}\n")
             os.chmod(config_path, 0o600)
-            print(f"Wrote ArchOS user configuration to {config_path}")
+            encrypt_path = os.path.join(config_dir, "archos-encryption.conf")
+            if self.encrypt_switch.get_active():
+                with open(encrypt_path, "w") as f:
+                    f.write("LUKS=1\n")
+                    f.write(f"LUKS_PASSWORD={shlex.quote(self.luks_password_entry.get_text())}\n")
+            else:
+                with open(encrypt_path, "w") as f:
+                    f.write("LUKS=0\n")
+            os.chmod(encrypt_path, 0o600)
+            print(f"Wrote ArchOS encryption configuration to {encrypt_path}")
             
             # Emit signal or callback for next step
             # self.emit('user-created', user_data)
