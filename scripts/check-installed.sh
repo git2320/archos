@@ -53,10 +53,10 @@ if [[ "$expected_layout" == custom-* ]]; then
   [[ "$(as_root lsblk -dno PTTYPE "$expected_disk" | tr -d '[:space:]')" == gpt ]] ||
     fail "custom UEFI layout does not use a GPT partition table on $expected_disk"
   esp_guid="c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
-  as_root lsblk -no PARTTYPE "$expected_disk" |
+  parttypes="$(as_root lsblk -no PARTTYPE "$expected_disk" |
     tr '[:upper:]' '[:lower:]' |
-    sed 's/[[:space:]]//g' |
-    grep -qx "$esp_guid" ||
+    sed 's/[[:space:]]//g')"
+  grep -qx "$esp_guid" <<<"$parttypes" ||
     fail "no partition on $expected_disk is marked as an EFI system partition"
   ok "custom layout has GPT and an EFI system partition flag"
 fi
@@ -68,7 +68,8 @@ if [[ -n "$keep_marker" ]]; then
 fi
 
 as_root test -s /swapfile || fail "swap file is missing or empty"
-as_root blkid -p -o value -s TYPE /swapfile | grep -qx swap ||
+swapfile_type="$(as_root blkid -p -o value -s TYPE /swapfile)"
+[[ "$swapfile_type" == "swap" ]] ||
   fail "/swapfile does not have a swap signature"
 grep -q '^/swapfile[[:space:]]' /etc/fstab || fail "/swapfile is not listed in /etc/fstab"
 grep -q '^/swapfile[[:space:]]' /proc/swaps || fail "/swapfile swap is not active"
