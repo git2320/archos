@@ -135,6 +135,9 @@ Install ArchOS offline (UEFI or BIOS):
     sudo archos-install
 
 The installer uses only the local package repository stored on this ISO.
+
+Install additional packages online (after configuring networking):
+  sudo pacman -Sy <package>
 EOF
 
 "$ROOT_DIR/scripts/build-offline-repo.sh" --flavor "$FLAVOR" \

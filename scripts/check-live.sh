@@ -53,6 +53,9 @@ zram_swap_active() {
   [[ -b /dev/zram0 ]] || return 1
   grep -q '^/dev/zram0[[:space:]]' /proc/swaps
 }
+pacman_keyring_ready() {
+  sudo -n pacman-key --list-keys 2>/dev/null | grep '^pub' >/dev/null
+}
 
 [[ "$(id -un)" == "archos" ]] || fail "expected live user archos, got $(id -un)"
 ok "logged in as archos"
@@ -103,6 +106,18 @@ sudo -n test -f /etc/sudoers.d/10-archos-live ||
 sudo -n grep -qx 'archos ALL=(ALL:ALL) NOPASSWD: ALL' /etc/sudoers.d/10-archos-live ||
   fail "live sudoers rule does not grant passwordless sudo to archos"
 ok "live files and installer manifests are present"
+
+wait_for "pacman keyring is initialized" 60 pacman_keyring_ready
+systemctl is-active --quiet etc-pacman.d-gnupg.mount ||
+  fail "live /etc/pacman.d/gnupg tmpfs mount is not active"
+systemctl is-active --quiet pacman-init.service ||
+  fail "pacman-init.service is not active"
+grep -Eq '^Server = https://' /etc/pacman.d/mirrorlist ||
+  fail "live pacman mirrorlist has no enabled HTTPS mirrors"
+[[ ! -e /etc/pacman.d/hooks/uncomment-mirrors.hook &&
+  ! -e /etc/pacman.d/hooks/zzzz99-remove-custom-hooks-from-airootfs.hook ]] ||
+  fail "ISO build hooks leaked into the live airootfs"
+ok "live pacman keyring and HTTPS mirrors are ready"
 
 bash -n /usr/local/bin/archos-install || fail "archos-install has a shell syntax error"
 ok "archos-install syntax is valid"
