@@ -36,6 +36,13 @@ desktop_session_running() {
     pgrep -u archos -x cinnamon >/dev/null 2>&1
   fi
 }
+if [[ -z "${XDG_RUNTIME_DIR:-}" && -d "/run/user/$(id -u)" ]]; then
+  uid="$(id -u)"
+  export XDG_RUNTIME_DIR="/run/user/$uid"
+fi
+if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" && -S "${XDG_RUNTIME_DIR:-/nonexistent}/bus" ]]; then
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+fi
 launcher_trusted() {
   local launcher="/home/archos/Desktop/archos-install.desktop"
   [[ -x "$launcher" ]] || return 1
@@ -113,7 +120,7 @@ live_packages=(
 )
 if [[ "$FLAVOR" == "xfce" ]]; then
   live_packages+=(
-    xfce4-session xfce4-panel xfwm4 thunar
+    gvfs xfce4-session xfce4-panel xfwm4 thunar
     xfce4-whiskermenu-plugin xfce4-pulseaudio-plugin
   )
 else

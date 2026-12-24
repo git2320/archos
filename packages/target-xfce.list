@@ -1,6 +1,7 @@
 # Installed only when the user selects Xfce.
 exo
 garcon
+gvfs
 lightdm
 lightdm-gtk-greeter
 network-manager-applet

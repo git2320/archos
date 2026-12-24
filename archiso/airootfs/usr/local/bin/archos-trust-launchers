@@ -12,6 +12,17 @@ desktop_dir="${XDG_DESKTOP_DIR:-$HOME/Desktop}"
 command -v gio >/dev/null 2>&1 || exit 0
 command -v sha256sum >/dev/null 2>&1 || exit 0
 
+# Metadata writes go through the per-user gvfsd-metadata daemon on the user
+# session bus. autostart already has this environment; shells outside the
+# graphical session (such as the serial smoke-test login) need the fallback.
+if [[ -z "${XDG_RUNTIME_DIR:-}" && -d "/run/user/$(id -u)" ]]; then
+  uid="$(id -u)"
+  export XDG_RUNTIME_DIR="/run/user/$uid"
+fi
+if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" && -S "${XDG_RUNTIME_DIR:-/nonexistent}/bus" ]]; then
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+fi
+
 shopt -s nullglob
 for launcher in "$desktop_dir"/*.desktop; do
   [[ -f "$launcher" ]] || continue
