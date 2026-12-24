@@ -1,32 +1,50 @@
-# ArchOS 0.3.0
+# ArchOS 0.4.0
 
-Two dedicated live ISO flavours, GTK4 installer, Manjaro-style Xfce defaults,
-and Brave browser preinstalled.
+Custom declarative partitioning, Btrfs and swap options, and a stricter
+backend-only disk workflow on top of the existing two-flavour offline ISO.
 
 ## What is included
 
 - Two minimal Arch Linux live ISOs built with `archiso`, using `linux-zen`:
   - `archos-xfce-*.iso` — Xfce live session with Manjaro-style panel, Whisker
-    Menu, shortcuts, and theming.
+    Menu, shortcuts, and theming, plus Brave as the default browser.
   - `archos-cinnamon-*.iso` — Cinnamon live session.
   - Each flavour installs only its own desktop and offline package repository,
     leaving room for additional default applications under the 2 GiB limit.
-- Brave browser (`brave-bin` from the AUR) is preinstalled and set as the
-  default browser on the Xfce flavour.
 - `paru`, `appimagelauncher`, and `libpng12` are included from Petexy's
   `linexin-repo` for AUR and AppImage support.
 - The GTK installer works completely offline and can optionally install
   online extra packages (`vlc`, `firefox`) when internet is available.
-- Optional LUKS2 root encryption in the GTK installer. UEFI installs keep the
-  ESP unencrypted at `/boot`; BIOS encrypted installs use a separate unencrypted
-  1 GiB `/boot` partition so GRUB can load the kernel before unlocking root.
-- GTK4 graphical installer adapted from Linexin Installer and wired to the
-  ArchOS offline backend; desktop launchers are trusted automatically. The
-  `dialog` installer remains available as `sudo archos-install`.
-- Target configuration with locale, timezone, hostname, user account, wheel
-  `sudo`, NetworkManager, LightDM, and GRUB for both BIOS and UEFI systems.
-- CI additionally performs full encrypted offline installations and boots the
-  installed systems under both UEFI and BIOS.
+- **Custom partitioning:** the GTK installer includes a declarative custom
+  layout dialog with two modes:
+  - erase a selected disk and create a custom partition layout, or
+  - reuse existing partitions, choosing mountpoints, filesystems, and whether
+    each partition is formatted or kept.
+  - Supports ext4, Btrfs, and a FAT32 UEFI ESP mounted at `/boot`; UEFI uses
+    GPT and BIOS uses MBR. Existing-partition reuse keeps unformatted data.
+  - Optional LUKS2 root encryption remains available. On UEFI the ESP stays at
+    `/boot`; BIOS encrypted installs require a separate unencrypted `/boot`
+    partition so GRUB can load the kernel.
+  - The `dialog` TUI (`sudo archos-install`) offers equivalent automatic,
+    custom-create, and custom-existing flows. Both frontends and the
+    non-interactive `archos-install --config FILE` interface use the same
+    validated declarative layout.
+  - The GTK frontend only writes the layout description; all destructive disk
+    operations are performed by the offline backend after confirmation. The
+    legacy direct disk-mutating frontend widgets and external disk-editor
+    launch paths were removed.
+  - Validation rejects malformed layouts, missing root or ESP, filesystem
+    mismatches on reused partitions, oversized requests, duplicate devices or
+    mountpoints, and the live boot disk.
+- **Filesystem and swap options:** Advanced Setup in the GTK installer can
+  select ext4 or Btrfs for automatic wipe installs. Btrfs automatic installs
+  use `@` for `/` and `@home` for `/home`. Swap can be disabled or sized as a
+  root swap file (4 GiB by default), including Btrfs-compatible allocation.
+- `btrfs-progs` is installed on the target and included in the live image and
+  offline repository.
+- Optional LUKS2 root encryption, target configuration with locale, timezone,
+  hostname, user account, wheel `sudo`, NetworkManager, LightDM, and GRUB for
+  both BIOS and UEFI systems.
 - Conservative Garuda Linux-inspired performance tuning:
   - `zram-generator` with zstd
   - `vm.swappiness=133`
@@ -35,6 +53,10 @@ and Brave browser preinstalled.
   - `kernel.nmi_watchdog=0`
   - higher system/user file descriptor and process limits
   - zswap disabled via `systemd-tmpfiles`
+- CI boots both flavours under BIOS and UEFI for live smoke checks, performs
+  encrypted automatic installations under UEFI and BIOS, and performs custom
+  create-layout (LUKS2 Btrfs) and existing-partition reuse installations under
+  UEFI.
 
 ## Live credentials
 
@@ -51,8 +73,9 @@ the root account is locked.
 1. Boot the `archos-xfce` or `archos-cinnamon` ISO on a UEFI or BIOS x86_64
    machine.
 2. Open **Install ArchOS** from the desktop (or run `sudo archos-install`).
-3. Select the disk to erase, then configure language, timezone, keyboard,
-   hostname, user, and password.
+3. Select the disk and choose an automatic layout or configure **Custom
+   partitioning...**. Configure language, timezone, keyboard, hostname, user,
+   and password; optionally enable LUKS2 encryption and Advanced Setup options.
 4. Confirm and wait for the offline installation to finish, then reboot.
 
 The installation uses only the package repository embedded in the ISO and
@@ -79,7 +102,10 @@ sha256sum -c archos-<flavour>-YYYY.MM.DD-x86_64.iso.sha256
 - The target pacman keyring is initialized during installation so future
   online updates can use the standard Arch repositories once networking is
   available; the offline repository itself is not kept on the target.
-- The installer still erases one selected disk and does not implement LVM,
-  RAID, custom partitioning, or guided dual-boot installation.
+- The installer still does not implement LVM, RAID, resizing/shrinking of
+  existing partitions, encryption of `/boot` or data partitions, or guided
+  dual-boot installation. Existing-partition reuse mounts unformatted
+  partitions without erasing them, but installing ArchOS writes system files
+  to the root partition. Custom Btrfs layouts use the top-level subvolume.
 - The Xfce flavour includes `gvfs` so desktop launchers can store trusted
   checksum metadata.

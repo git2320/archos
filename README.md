@@ -22,6 +22,14 @@ offline to disk.
 - **LUKS2 encryption:** the GTK installer can encrypt the root filesystem with
   LUKS2 (on UEFI the ESP stays at `/boot`; on BIOS a separate 1 GiB ext4
   `/boot` partition is created so GRUB can load the kernel).
+- **Custom partitioning:** the GTK installer includes a declarative custom
+  layout dialog for erasing a disk and creating partitions or reusing existing
+  partitions. It supports ext4, Btrfs, and a FAT32 UEFI ESP at `/boot`, with
+  optional LUKS2 root encryption. All disk changes are performed by the offline
+  backend after confirmation; the frontend never edits disks directly.
+- **Filesystem and swap options:** Advanced Setup can select ext4 or Btrfs
+  (with `@`/`@home` subvolumes) for automatic wipe installs and configure or
+  disable the root swap file (4 GiB by default).
 - **Live environment:** automatic login to the flavour's desktop. The Xfce
   flavour uses Manjaro-style panel, Whisker Menu, keyboard shortcuts, and
   theming.
@@ -58,8 +66,17 @@ account and password you choose.
 3. Choose Xfce or Cinnamon, select the target disk, and fill in the hostname,
    user, password, locale, and timezone. Optionally enable **Encrypt root
    filesystem (LUKS2)** and enter a disk passphrase.
-4. Confirm the summary and wait for the installation to finish. The selected
-   disk is erased completely.
+4. For an automatic layout, the selected disk is erased completely. Use
+   **Custom partitioning...** to erase a disk with your own partition table or
+   to reuse existing partitions (partitions marked Format are erased; unmarked
+   partitions keep their data). **Advanced Setup** configures the automatic
+   root filesystem (ext4 or Btrfs) and the root swap file.
+5. Confirm the summary and wait for the installation to finish.
+
+The GTK frontend only writes the layout description to
+`/tmp/installer_config/archos-partitioning.conf`. The offline backend
+(`archos-install --config`) validates it and performs all partitioning,
+formatting, and encryption after you confirm.
 
 Both a local console and a graphical desktop are installed on the target, with
 LightDM starting the desktop you selected. NetworkManager is enabled, so the
@@ -69,7 +86,9 @@ installed system can connect to a network later for package updates.
 
 - x86_64 machine with BIOS or UEFI firmware
 - At least 4 GiB of RAM for the live environment
-- A disk that can be dedicated to the installation (all data on it is erased)
+- A target disk. Automatic layouts erase it completely; custom layouts can
+  erase a selected disk or reuse existing partitions. The live boot disk is
+  always excluded and refused as a target.
 - For the CI build: GitHub Actions provides the x86_64 environment; local
   builds require an x86_64 Arch Linux host with root privileges
 
@@ -125,16 +144,62 @@ script uses KVM when `/dev/kvm` is usable and falls back to TCG otherwise, and
 writes serial logs to `out/qemu-live-*.log`.
 
 The full installation test boots the ISO, runs `archos-install --config` against
-a blank disk with LUKS2 encryption enabled, reboots the installed disk, unlocks
-the encrypted root, logs in as the newly created user, and runs
-`scripts/check-installed.sh`:
+a test disk, reboots the installed disk, logs in as the newly created user,
+and runs `scripts/check-installed.sh`:
 
 ```bash
+# LUKS2 encrypted ext4 automatic layout
 sudo ./scripts/test-install.sh out/archos-YYYY.MM.DD-x86_64.iso xfce uefi
 sudo ./scripts/test-install.sh out/archos-YYYY.MM.DD-x86_64.iso cinnamon bios
+
+# Declarative custom layouts (UEFI)
+sudo ./scripts/test-install.sh out/archos-YYYY.MM.DD-x86_64.iso xfce uefi custom-btrfs
+sudo ./scripts/test-install.sh out/archos-YYYY.MM.DD-x86_64.iso cinnamon uefi custom-existing
 ```
 
-CI runs both encrypted install tests after the live smoke tests.
+`custom-btrfs` erases a disk, creates an ESP and a LUKS2-encrypted Btrfs root,
+and verifies the GPT/ESP flags, filesystem types, active LUKS2 mapper, and
+active root swap file. `custom-existing`
+prepares existing ESP and ext4 partitions without the ESP flag, preserves a
+marker file on the root partition, and verifies that the installer sets the
+ESP flag and keeps the data. CI runs both encrypted automatic-layout tests and
+both custom-layout tests after the live smoke tests.
+
+## Custom partitioning configuration
+
+The GTK dialog and the `dialog` TUI both produce the declarative layout used by
+the offline backend. The same layout can be supplied to
+`archos-install --config FILE`:
+
+```bash
+PARTITION_LAYOUT='custom'
+# Erase this whole disk and create new partitions (empty CUSTOM_DEVICES entries).
+CUSTOM_WIPE_DISK='/dev/vda'
+CUSTOM_DEVICES=('' '')
+CUSTOM_SIZES=('1GiB' 'rest')
+CUSTOM_MOUNTPOINTS=('/boot' '/')
+CUSTOM_FILESYSTEMS=('vfat' 'btrfs')
+CUSTOM_FORMATS=('1' '1')
+CUSTOM_ESP=('1' '0')
+CUSTOM_BOOT=('0' '0')
+```
+
+- `CUSTOM_DEVICES`, `CUSTOM_SIZES`, `CUSTOM_MOUNTPOINTS`, `CUSTOM_FILESYSTEMS`,
+  `CUSTOM_FORMATS`, `CUSTOM_ESP`, and `CUSTOM_BOOT` are parallel arrays.
+- An empty `CUSTOM_DEVICES` entry creates a new partition on `CUSTOM_WIPE_DISK`
+  using its `CUSTOM_SIZES` entry (`512MiB`, `2GiB`, or `rest` for the final
+  partition). New partitions must be formatted.
+- A non-empty `CUSTOM_DEVICES` entry reuses an existing partition. Set
+  `CUSTOM_FORMATS` to `1` to erase/format it or `0` to keep its data; when
+  keeping data, the existing filesystem must match `CUSTOM_FILESYSTEMS`.
+  Existing partitions must not be on `CUSTOM_WIPE_DISK` or the live boot disk.
+- UEFI requires a GPT layout with exactly one vfat ESP mounted at `/boot`.
+  BIOS uses MBR (at most four primary partitions) and must not define an ESP;
+  BIOS installs with LUKS2 require a separate unencrypted `/boot` partition.
+- LUKS2 encrypts the root (`/`) partition and requires that root be formatted.
+- `USE_BTRFS='1'` and `SWAP_SIZE_MB` control the automatic wipe layout's root
+  filesystem and swap file; custom layouts use their per-entry filesystems and
+  still honour `SWAP_SIZE_MB` (`0` disables the swap file).
 
 ## Releases and CI
 
@@ -147,7 +212,8 @@ requests, manual `workflow_dispatch`, and `v*` tags. It:
 - boots both flavours in QEMU with both BIOS and UEFI firmware and runs the
   live smoke checks,
 - performs full encrypted offline installations on UEFI (Xfce) and BIOS
-  (Cinnamon), then boots and checks the installed systems,
+  (Cinnamon), plus custom create-layout (Btrfs) and existing-partition reuse
+  installations on UEFI, then boots and checks the installed systems,
 - uploads the ISOs, checksums, and QEMU serial logs as workflow artifacts, and
 - on tag builds, creates or updates the GitHub Release with both ISOs and their
   checksums attached only after all boot and installation tests pass.
@@ -187,18 +253,25 @@ scripts/
   qemu-smoke.py          boots the ISO over serial and runs the live checks
   qemu-install.py        performs an offline install in QEMU and boots it
   test-iso.sh            BIOS/UEFI QEMU live-test wrapper
-  test-install.sh        encrypted offline-install and boot test wrapper
+  test-install.sh        offline-install and boot test wrapper (automatic and custom layouts)
 .github/workflows/       GitHub Actions build, test, and release workflow
 docs/release-notes.md    release notes attached to GitHub Releases
 ```
 
 ## Limitations
 
-- The installer targets one dedicated disk with a straightforward GPT/UEFI or
-  MBR/BIOS layout, optionally with LUKS2 root encryption. It does not provide
-  custom partitioning, LVM, RAID, or resizing/shrinking of existing partitions.
-- It erases the selected disk completely, so it does not implement guided
-  dual-boot installation. GRUB has os-prober enabled for detecting another OS
+- The installer supports one straightforward GPT/UEFI or MBR/BIOS layout per
+  installation, either automatic or declarative custom, optionally with LUKS2
+  root encryption. It does not provide LVM, RAID, resizing/shrinking of
+  existing partitions, or encryption of `/boot`/other data partitions.
+- Custom Btrfs layouts use the filesystem's top-level subvolume. Automatic
+  Btrfs wipe installs create `@` for `/` and `@home` for `/home`; custom
+  layouts do not create subvolumes automatically.
+- Existing-partition reuse mounts unformatted partitions without erasing them,
+  but installing ArchOS still writes system files to the root partition. Use
+  the custom create mode to wipe a disk completely.
+- It does not implement guided dual-boot installation or automatic OS
+  detection for reuse. GRUB has os-prober enabled for detecting another OS
   already present on a different disk, but this is not a tested or supported
   dual-boot workflow.
 - Installation itself is completely offline. The target pacman keyring is
