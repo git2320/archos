@@ -1370,6 +1370,9 @@ copy_tuning_configs() {
     etc/systemd/system.conf.d/90-archos-limits.conf
     etc/systemd/user.conf.d/90-archos-limits.conf
     etc/tmpfiles.d/90-archos-disable-zswap.conf
+    etc/systemd/system/archos-wifi-recover.service
+    etc/udev/rules.d/80-archos-wifi-recover.rules
+    usr/local/bin/archos-wifi-recover
   )
 
   for rel in "${files[@]}"; do
@@ -1537,6 +1540,7 @@ EOF
   # Services
   run_logged arch-chroot "$MNT" systemctl enable NetworkManager.service
   run_logged arch-chroot "$MNT" systemctl enable bluetooth.service ModemManager.service
+  run_logged arch-chroot "$MNT" systemctl enable archos-wifi-recover.service
   run_logged arch-chroot "$MNT" systemctl enable lightdm.service
   run_logged arch-chroot "$MNT" systemctl set-default graphical.target
   if (( SERIAL_CONSOLE )); then

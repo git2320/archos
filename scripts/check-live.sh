@@ -113,9 +113,12 @@ ok "live flavour is $FLAVOR"
 for path in \
   /usr/local/bin/archos-install \
   /usr/local/bin/archos-trust-launchers \
+  /usr/local/bin/archos-wifi-recover \
   /usr/share/archos-installer/installer \
   /usr/share/archos-installer/archos-bridge \
   /usr/share/archos-installer/custom_partitioning_dialog.py \
+  /etc/systemd/system/archos-wifi-recover.service \
+  /etc/udev/rules.d/80-archos-wifi-recover.rules \
   /etc/xdg/autostart/archos-trust-launchers.desktop \
   /usr/share/applications/org.archos.Installer.desktop \
   /etc/archos/packages/target-common.list \
@@ -219,6 +222,8 @@ for cmd in \
   mkfs.exfat mkfs.f2fs mkfs.xfs mmcli ntfs-3g usb_modeswitch xfs_repair; do
   command -v "$cmd" >/dev/null 2>&1 || fail "required hardware tool is missing: $cmd"
 done
+bash -n /usr/local/bin/archos-wifi-recover ||
+  fail "archos-wifi-recover has a shell syntax error"
 if [[ "$FLAVOR" == "xfce" ]]; then
   command -v brave >/dev/null 2>&1 || fail "Brave browser is missing from the Xfce flavour"
   [[ -f /home/archos/.config/mimeapps.list ]] ||
@@ -268,10 +273,14 @@ wait_for "zram swap is active" 30 zram_swap_active
 wait_for "NetworkManager is active" 60 networkmanager_active
 wait_for "Bluetooth service is active" 30 systemctl is-active --quiet bluetooth.service
 wait_for "ModemManager service is active" 30 systemctl is-active --quiet ModemManager.service
-for unit in bluetooth.service ModemManager.service; do
+for unit in bluetooth.service ModemManager.service archos-wifi-recover.service; do
   systemctl is-enabled --quiet "$unit" || fail "live service is not enabled: $unit"
 done
-ok "connectivity services are ready"
+! systemctl is-failed --quiet archos-wifi-recover.service ||
+  fail "archos-wifi-recover.service failed in the live image"
+sudo -n /usr/local/bin/archos-wifi-recover >/dev/null ||
+  fail "archos-wifi-recover helper failed to run"
+ok "connectivity services and Realtek USB Wi-Fi recovery are ready"
 wait_for "LightDM is active" 180 lightdm_active
 
 for ((attempt = 1; attempt <= 180; attempt++)); do

@@ -47,7 +47,8 @@ backend-only disk workflow on top of the existing two-flavour offline ISO.
   `usbutils`, exFAT/NTFS/F2FS/XFS/UDF/JFS/LVM/RAID tools, Thunderbolt and
   power-profile support, Sound Open Firmware/ALSA firmware, and common
   Intel/AMD Vulkan and VA-API drivers. Bluetooth and ModemManager services are
-  enabled.
+  enabled, and `archos-wifi-recover` retries Realtek USB Wi-Fi adapters whose
+  first `rtl8xxxu` firmware probe fails with `-EAGAIN`.
 - Optional LUKS2 root encryption, target configuration with locale, timezone,
   hostname, user account, wheel `sudo`, NetworkManager, LightDM, and GRUB for
   both BIOS and UEFI systems.

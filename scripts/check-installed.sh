@@ -54,13 +54,21 @@ for cmd in \
   mkfs.exfat mkfs.f2fs mkfs.xfs mmcli ntfs-3g usb_modeswitch xfs_repair; do
   command -v "$cmd" >/dev/null 2>&1 || fail "installed hardware tool is missing: $cmd"
 done
-for unit in bluetooth.service ModemManager.service; do
+as_root test -x /usr/local/bin/archos-wifi-recover ||
+  fail "archos-wifi-recover is missing from the installed target"
+as_root test -f /etc/udev/rules.d/80-archos-wifi-recover.rules ||
+  fail "Wi-Fi recovery udev rule is missing from the installed target"
+for unit in bluetooth.service ModemManager.service archos-wifi-recover.service; do
   systemctl is-enabled --quiet "$unit" || fail "installed service is not enabled: $unit"
 done
 systemctl is-active --quiet bluetooth.service ||
   fail "Bluetooth service is not active on the installed system"
 systemctl is-active --quiet ModemManager.service ||
   fail "ModemManager service is not active on the installed system"
+! systemctl is-failed --quiet archos-wifi-recover.service ||
+  fail "archos-wifi-recover.service failed on the installed system"
+as_root /usr/local/bin/archos-wifi-recover >/dev/null ||
+  fail "archos-wifi-recover helper failed on the installed system"
 ok "connectivity, audio, storage and graphics hardware support is present"
 
 actual_root_fs="$(findmnt -no FSTYPE /)"

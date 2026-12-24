@@ -1,0 +1,12 @@
+[Unit]
+Description=Retry Realtek USB Wi-Fi adapters after rtl8xxxu firmware probe failures
+After=systemd-udevd.service
+ConditionPathExists=/sys/bus/usb
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/archos-wifi-recover
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

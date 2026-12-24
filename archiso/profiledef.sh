@@ -29,6 +29,7 @@ file_permissions=(
   ["/usr/local/bin/archos-install-launcher"]="0:0:755"
   ["/usr/local/bin/archos-install-pause"]="0:0:755"
   ["/usr/local/bin/archos-trust-launchers"]="0:0:755"
+  ["/usr/local/bin/archos-wifi-recover"]="0:0:755"
   ["/usr/share/archos-installer/installer"]="0:0:755"
   ["/usr/share/archos-installer/archos-bridge"]="0:0:755"
 )

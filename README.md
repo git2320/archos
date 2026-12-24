@@ -48,7 +48,10 @@ offline to disk.
   set, NetworkManager/wpa_supplicant, BlueZ with the Blueman applet,
   ModemManager and `usb_modeswitch` for WWAN/USB modems, `usbutils`/`pciutils`,
   exFAT/NTFS/F2FS/XFS/UDF/JFS/LVM/RAID tools, Sound Open Firmware and ALSA
-  firmware, and common Intel/AMD Vulkan and VA-API drivers.
+  firmware, and common Intel/AMD Vulkan and VA-API drivers. A boot and hotplug
+  helper (`archos-wifi-recover`) retries Realtek USB Wi-Fi adapters when the
+  `rtl8xxxu` driver's first firmware probe fails with `-EAGAIN`
+  ("Firmware failed to start").
 - **Small image:** `linux-zen`, all `linux-firmware` packages, hardware
   support packages, and the largest shared/desktop packages are copied from
   the live root filesystem by the installer instead of being duplicated in the

@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+#
+# Retry Realtek USB Wi-Fi adapters whose first rtl8xxxu firmware probe fails.
+#
+# RTL8188EU/RTL8192EU adapters can fail the first rtl8xxxu probe with -EAGAIN
+# ("Firmware failed to start") during cold boot. Rebinding the interface or
+# reloading the module makes the next probe succeed. This helper is started at
+# boot and on Realtek USB interface hotplug, and it never fails the boot.
+#
+set -Eeuo pipefail
+
+DRIVER="rtl8xxxu"
+RETRIES="${ARCHOS_WIFI_RECOVER_RETRIES:-8}"
+SLEEP_SECONDS="${ARCHOS_WIFI_RECOVER_SLEEP:-1}"
+aliases=()
+unbound=()
+
+log() {
+  printf 'archos-wifi-recover: %s\n' "$*"
+  if command -v logger >/dev/null 2>&1; then
+    logger -t archos-wifi-recover -- "$*" 2>/dev/null || true
+  fi
+}
+
+load_driver() {
+  if [[ ! -d "/sys/bus/usb/drivers/$DRIVER" ]] && command -v modprobe >/dev/null 2>&1; then
+    modprobe "$DRIVER" >/dev/null 2>&1 || true
+  fi
+}
+
+read_aliases() {
+  local line
+
+  aliases=()
+  if command -v modinfo >/dev/null 2>&1; then
+    while IFS= read -r line; do
+      [[ "$line" == usb:* ]] || continue
+      aliases+=("${line,,}")
+    done < <(modinfo -F alias "$DRIVER" 2>/dev/null || true)
+  fi
+}
+
+matches_driver() {
+  local modalias="${1,,}"
+  local alias
+
+  if (( ${#aliases[@]} == 0 )); then
+    # Fallback when the module alias list is unavailable: Realtek USB vendor.
+    [[ "$modalias" == usb:v0bda* ]]
+    return
+  fi
+  for alias in "${aliases[@]}"; do
+    # shellcheck disable=SC2053 # The module alias is intentionally a glob.
+    if [[ "$modalias" == $alias ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+find_unbound() {
+  local dir modalias
+
+  unbound=()
+  shopt -s nullglob
+  for dir in /sys/bus/usb/devices/*:*; do
+    [[ -r "$dir/modalias" ]] || continue
+    [[ -e "$dir/driver" ]] && continue
+    IFS= read -r modalias <"$dir/modalias" || continue
+    if matches_driver "$modalias"; then
+      unbound+=("${dir##*/}")
+    fi
+  done
+  shopt -u nullglob
+}
+
+driver_has_bound_interface() {
+  local dir
+
+  shopt -s nullglob
+  for dir in "/sys/bus/usb/drivers/$DRIVER"/*:*; do
+    if [[ -e "$dir" ]]; then
+      shopt -u nullglob
+      return 0
+    fi
+  done
+  shopt -u nullglob
+  return 1
+}
+
+try_bind() {
+  local iface
+
+  for iface in "${unbound[@]}"; do
+    [[ -e "/sys/bus/usb/drivers/$DRIVER/bind" ]] || continue
+    log "retrying firmware probe by binding $iface to $DRIVER"
+    printf '%s\n' "$iface" >"/sys/bus/usb/drivers/$DRIVER/bind" 2>/dev/null || true
+  done
+}
+
+reload_driver() {
+  if ! command -v modprobe >/dev/null 2>&1; then
+    return 0
+  fi
+  log "reloading $DRIVER to retry firmware startup"
+  modprobe -r "$DRIVER" >/dev/null 2>&1 || true
+  sleep "$SLEEP_SECONDS"
+  modprobe "$DRIVER" >/dev/null 2>&1 || true
+  sleep "$SLEEP_SECONDS"
+}
+
+[[ -d /sys/bus/usb ]] || exit 0
+load_driver
+[[ -d "/sys/bus/usb/drivers/$DRIVER" ]] || exit 0
+read_aliases
+
+for ((attempt = 1; attempt <= RETRIES; attempt++)); do
+  find_unbound
+  if (( ${#unbound[@]} == 0 )); then
+    if (( attempt > 1 )); then
+      log "Realtek USB Wi-Fi adapter is bound to $DRIVER"
+    fi
+    exit 0
+  fi
+  log "unbound $DRIVER-compatible interface(s) on attempt $attempt: ${unbound[*]}"
+  try_bind
+  sleep "$SLEEP_SECONDS"
+  find_unbound
+  if (( ${#unbound[@]} == 0 )); then
+    log "Realtek USB Wi-Fi adapter recovered with $DRIVER"
+    exit 0
+  fi
+  if (( attempt % 2 == 0 )); then
+    if driver_has_bound_interface; then
+      sleep "$SLEEP_SECONDS"
+    else
+      reload_driver
+    fi
+  fi
+done
+
+find_unbound
+if (( ${#unbound[@]} == 0 )); then
+  log "Realtek USB Wi-Fi adapter recovered with $DRIVER"
+else
+  log "warning: $DRIVER interface(s) still unbound: ${unbound[*]}"
+fi
+exit 0
