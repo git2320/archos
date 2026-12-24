@@ -12,6 +12,16 @@ quote() {
   printf "'%s'" "${1//\'/\'\\\'\'}"
 }
 
+write_array() {
+  local name="$1"
+  shift
+  local item out=""
+  for item in "$@"; do
+    out+="$(quote "$item") "
+  done
+  printf '%s=(%s)\n' "$name" "$out"
+}
+
 if (( EUID != 0 )); then
   printf 'archos-bridge must run as root.\n' >&2
   exit 1
@@ -51,7 +61,45 @@ locale="$(tr -d '[:space:]' <"$CONFIG_DIR/locale" 2>/dev/null || true)"
 timezone="$(tr -d '[:space:]' <"$CONFIG_DIR/etc/timezone" 2>/dev/null || true)"
 [[ -n "$timezone" ]] || timezone="UTC"
 
+partition_layout="wipe"
+CUSTOM_WIPE_DISK=""
+CUSTOM_DEVICES=()
+CUSTOM_SIZES=()
+CUSTOM_MOUNTPOINTS=()
+CUSTOM_FILESYSTEMS=()
+CUSTOM_FORMATS=()
+CUSTOM_ESP=()
+CUSTOM_BOOT=()
+
 disk="$(tr -d '[:space:]' <"$CONFIG_DIR/target_disk" 2>/dev/null || true)"
+partition_conf="$CONFIG_DIR/archos-partitioning.conf"
+if [[ -f "$partition_conf" ]]; then
+  # shellcheck disable=SC1090,SC1091
+  source "$partition_conf"
+  partition_layout="${PARTITION_LAYOUT:-custom}"
+  if [[ "$partition_layout" != "custom" ]]; then
+    printf 'Invalid custom partitioning configuration in %s\n' "$partition_conf" >&2
+    exit 1
+  fi
+  if [[ -n "$CUSTOM_WIPE_DISK" ]]; then
+    disk="$CUSTOM_WIPE_DISK"
+  fi
+  if [[ -z "$disk" || ! -b "$disk" ]]; then
+    root_device=""
+    for i in "${!CUSTOM_DEVICES[@]}"; do
+      if [[ "${CUSTOM_MOUNTPOINTS[$i]:-}" == "/" && -n "${CUSTOM_DEVICES[$i]:-}" ]]; then
+        root_device="${CUSTOM_DEVICES[$i]}"
+        break
+      fi
+    done
+    if [[ -n "$root_device" ]]; then
+      parent="$(lsblk -no PKNAME "$root_device" 2>/dev/null | head -n 1 || true)"
+      if [[ -n "$parent" ]]; then
+        disk="/dev/$parent"
+      fi
+    fi
+  fi
+fi
 if [[ -z "$disk" ]]; then
   live_disk=""
   boot_source="$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null || true)"
@@ -82,6 +130,13 @@ if [[ "$(tr -d '[:space:]' <"$CONFIG_DIR/install_online_extras" 2>/dev/null || t
   online_extras="vlc firefox"
 fi
 
+use_btrfs="$(tr -d '[:space:]' <"$CONFIG_DIR/use_btrfs" 2>/dev/null || true)"
+[[ "$use_btrfs" == "1" ]] || use_btrfs=0
+swap_size_mb="$(tr -d '[:space:]' <"$CONFIG_DIR/swap_size_mb" 2>/dev/null || true)"
+if [[ ! "$swap_size_mb" =~ ^[0-9]+$ ]]; then
+  swap_size_mb=4096
+fi
+
 luks=0
 luks_password=""
 if [[ -f "$CONFIG_DIR/archos-encryption.conf" ]]; then
@@ -104,6 +159,19 @@ fi
   printf 'ONLINE_EXTRAS=%s\n' "$(quote "$online_extras")"
   printf 'LUKS=%s\n' "$luks"
   printf 'LUKS_PASSWORD=%s\n' "$(quote "$luks_password")"
+  printf 'USE_BTRFS=%s\n' "$use_btrfs"
+  printf 'SWAP_SIZE_MB=%s\n' "$swap_size_mb"
+  printf 'PARTITION_LAYOUT=%s\n' "$(quote "$partition_layout")"
+  if [[ "$partition_layout" == "custom" ]]; then
+    printf 'CUSTOM_WIPE_DISK=%s\n' "$(quote "$CUSTOM_WIPE_DISK")"
+    write_array CUSTOM_DEVICES "${CUSTOM_DEVICES[@]}"
+    write_array CUSTOM_SIZES "${CUSTOM_SIZES[@]}"
+    write_array CUSTOM_MOUNTPOINTS "${CUSTOM_MOUNTPOINTS[@]}"
+    write_array CUSTOM_FILESYSTEMS "${CUSTOM_FILESYSTEMS[@]}"
+    write_array CUSTOM_FORMATS "${CUSTOM_FORMATS[@]}"
+    write_array CUSTOM_ESP "${CUSTOM_ESP[@]}"
+    write_array CUSTOM_BOOT "${CUSTOM_BOOT[@]}"
+  fi
 } >"$INSTALL_CONF"
 chmod 0600 "$INSTALL_CONF"
 

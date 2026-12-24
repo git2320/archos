@@ -39,7 +39,6 @@ subprocess.Popen.__init__ = _popen_init_safe_decode
 
 from welcome_widget import WelcomeWidget
 from installation_template_widget import InstallationTemplateWidget
-from disk_utility_widget import DiskUtilityWidget
 from language_widget import LanguageWidget
 from timezone_widget import TimezoneWidget 
 from keyboard_layout_widget import KeyboardLayoutWidget
@@ -82,9 +81,6 @@ class MainWindow(Adw.ApplicationWindow):
         self.progress_data = ""
         self.error_message = None
         self.caro = 4
-
-        # Connect the close request signal
-        self.connect("close-request", self.on_close_request)
 
         # --- Main Layout Changes ---
         top_level_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -131,7 +127,6 @@ class MainWindow(Adw.ApplicationWindow):
         self.timezone_page = TimezoneWidget()
         self.keyboard_layout_page = KeyboardLayoutWidget()
         self.installation_template_page = InstallationTemplateWidget()
-        self.disk_utility_page = DiskUtilityWidget()
         self.de_picker_page = DEPicker()
         self.user_creation_page = UserCreationWidget()
         self.installation_page = InstallationWidget()
@@ -144,18 +139,8 @@ class MainWindow(Adw.ApplicationWindow):
 
         action_buttons_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         action_buttons_box.set_halign(Gtk.Align.END)
-        
-        self.refresh_button = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
-        self.refresh_button.connect("clicked", self.disk_utility_page.on_refresh_clicked)
-        self.refresh_button.set_visible(False)
-        self.refresh_button.set_sensitive(False)
 
-        self.disks_button = Gtk.Button(label="Manage your disks", margin_end=5)
-        self.disks_button.connect("clicked", self.on_advanced_clicked)
-        self.disks_button.set_visible(False)
-        self.disks_button.set_sensitive(False)
-
-        # Advanced Setup for the partition/template page: disk-related options (Btrfs).
+        # Advanced Setup for the partition/template page: filesystem and swap.
         self.advanced_disk_button = Gtk.Button(label="Advanced Setup", margin_end=5)
         self.advanced_disk_button.connect("clicked", self.installation_template_page.on_advanced_setup_clicked)
         self.advanced_disk_button.set_visible(False)
@@ -165,8 +150,6 @@ class MainWindow(Adw.ApplicationWindow):
         self.advanced_setup_button.set_visible(False)
         self.advanced_setup_button.set_sensitive(False)
 
-        action_buttons_box.append(self.refresh_button)
-        action_buttons_box.append(self.disks_button)
         action_buttons_box.append(self.advanced_disk_button)
         action_buttons_box.append(self.advanced_setup_button)
 
@@ -186,7 +169,6 @@ class MainWindow(Adw.ApplicationWindow):
         self.main_stack.add_named(self.timezone_page, "timezone")
         self.main_stack.add_named(self.keyboard_layout_page, "keyboard")
         self.main_stack.add_named(self.installation_template_page, "installtemplate")
-        self.main_stack.add_named(self.disk_utility_page, "disk_utility")
         self.main_stack.add_named(self.de_picker_page, "depicker")
         self.main_stack.add_named(self.user_creation_page, "usercreation")
         self.main_stack.add_named(self.installation_page, "installation")
@@ -198,7 +180,7 @@ class MainWindow(Adw.ApplicationWindow):
         # --- Localization --- NEED TO ADD YOUR SHORT NAME HERE IF YOU WANT TO LOCALIZE IT
 
         localization_manager = get_localization_manager()
-        for page_name in ["welcome", "language", "timezone", "keyboard", "installtemplate", "disk_utility", "usercreation", "depicker", "installation", "finish"]: ### Add your custom widget's short name
+        for page_name in ["welcome", "language", "timezone", "keyboard", "installtemplate", "usercreation", "depicker", "installation", "finish"]: ### Add your custom widget's short name
             page = self.main_stack.get_child_by_name(page_name)
             if page:
                 localization_manager.register_widget(page)
@@ -217,8 +199,6 @@ class MainWindow(Adw.ApplicationWindow):
         self.installation_template_page.btn_back.connect("clicked", self.on_back_template_clicked)
         self.installation_template_page.connect("template-selected", self.on_template_selected)
         self.installation_template_page.connect("continue-to-next-page", self.on_wipe_completed)
-        self.disk_utility_page.btn_back.connect("clicked", self.on_back_to_keyboard_clicked)
-        self.disk_utility_page.connect("continue-to-next-page", self.on_disk_utility_validated)
         self.user_creation_page.btn_back.connect("clicked", self.on_back_to_user_creation_page_clicked)
         self.user_creation_page.btn_proceed.connect("clicked", self.on_usercreation_continue_clicked)
         self.de_picker_page.back_btn.connect("clicked", self.on_de_selection_back_clicked)
@@ -235,34 +215,12 @@ class MainWindow(Adw.ApplicationWindow):
     #    self.main_stack.set_visible_child_name("welcome")  ### MAKE SURE TO CHANGE welcome TO YOUR DESIRED STACK
 
 
-    def on_advanced_clicked(self, button):
-        current_page = self.main_stack.get_visible_child_name()
-        
-        if current_page == "installtemplate":
-            # Call the new method in installation_template_widget
-            if hasattr(self.installation_template_page, 'on_open_gparted_clicked'):
-                self.installation_template_page.on_open_gparted_clicked()
-            else:
-                print("Error: on_open_gparted_clicked not found in installation_template_page")
-                
-        elif current_page == "disk_utility":
-            # Call the existing method in disk_utility_widget
-            self.disk_utility_page.on_open_disks_clicked(button)
-
     def update_header_buttons(self, current_page=None):
         """Show only relevant headerbar actions for the current page."""
         page = current_page or self.main_stack.get_visible_child_name()
 
-        show_refresh = page == "disk_utility"
-        show_disks = page in ("installtemplate", "disk_utility")
         show_advanced_disk = page == "installtemplate"
         show_advanced_setup = False
-
-        self.refresh_button.set_visible(show_refresh)
-        self.refresh_button.set_sensitive(show_refresh)
-
-        self.disks_button.set_visible(show_disks)
-        self.disks_button.set_sensitive(show_disks)
 
         self.advanced_disk_button.set_visible(show_advanced_disk)
         self.advanced_disk_button.set_sensitive(show_advanced_disk)
@@ -285,32 +243,11 @@ class MainWindow(Adw.ApplicationWindow):
         return os.path.dirname(os.path.abspath(__file__))
 
     def on_usercreation_continue_clicked(self, button):
-        # For auto templates, perform partitioning only right before installation starts.
-        if hasattr(self, 'selected_template') and self.selected_template in ["alongside", "wipe"]:
-            if hasattr(self.installation_template_page, 'execute_template'):
-                print("Starting deferred auto-partitioning before installation...")
-                self.user_creation_page.btn_proceed.set_sensitive(False)
-                self.installation_template_page.execute_template(
-                    self.disk_utility_page,
-                    on_success_callback=self._on_deferred_partition_success,
-                    on_error_callback=self._on_deferred_partition_error,
-                    emit_continue_signal=False
-                )
-                return
-
+        # All partitioning and formatting is performed by the offline backend
+        # (archos-install --config) after the configuration is validated. The
+        # GTK frontend only writes a declarative layout description.
         self.main_stack.set_visible_child_name("installation")
         self.installation_page.start_installation()
-
-    def _on_deferred_partition_success(self):
-        """Called when deferred auto-partitioning completes successfully."""
-        print("Deferred auto-partitioning completed successfully")
-        self.main_stack.set_visible_child_name("installation")
-        self.installation_page.start_installation()
-
-    def _on_deferred_partition_error(self, error_message):
-        """Called when deferred auto-partitioning fails."""
-        print(f"Deferred auto-partitioning failed: {error_message}")
-        self.user_creation_page.btn_proceed.set_sensitive(True)
 
     def on_wipe_completed(self, widget):
         """Called when wipe installation is completed successfully"""
@@ -327,20 +264,13 @@ class MainWindow(Adw.ApplicationWindow):
         self.template_data = template_data
         
         if template_type == "manual":
-            # For manual partitioning, go directly to disk utility
-            self.main_stack.set_visible_child_name("disk_utility")
+            # Legacy manual template: use the declarative custom partitioning
+            # dialog instead of writing straight to disks from the frontend.
+            self.main_stack.set_visible_child_name("installtemplate")
+            self.installation_template_page.on_custom_partitioning_clicked()
         else:
-            # For automated templates, defer partitioning until installation starts.
+            # Automatic wipe and custom layouts are applied by the backend.
             self.main_stack.set_visible_child_name("depicker")
-
-    def on_disk_utility_validated(self, widget):
-        """Called when disk utility widget signals it's ready to proceed"""
-        print("Disk utility validation completed - proceeding to user creation")
-
-        if hasattr(self, 'selected_template') and self.selected_template in ["alongside", "wipe"]:
-            # For auto-configured templates, skip directly to user creation
-            pass
-        self.main_stack.set_visible_child_name("depicker")
 
     def on_language_selected(self, button):
         self.main_stack.set_visible_child_name("timezone")
@@ -350,10 +280,6 @@ class MainWindow(Adw.ApplicationWindow):
 
     def on_keyboard_layout_selected(self, button):
         self.main_stack.set_visible_child_name("installtemplate")
-
-    def on_installtemplate_continue_clicked(self, button):
-        self.update_header_buttons("disk_utility")
-
 
     def on_back_template_clicked(self, button):
         self.main_stack.set_visible_child_name("keyboard")
@@ -403,58 +329,6 @@ class MainWindow(Adw.ApplicationWindow):
             # You might want to show an error dialog here instead of silently failing
 
         
-    def on_close_request(self, window):
-        """Handle application close request - unmount directories before closing"""
-        print("Application is closing, attempting to unmount directories...")
-        
-        # List of directories to unmount (in order)
-        mount_points = [
-            "/tmp/archos_installer/root/boot",
-            "/tmp/archos_installer/root",
-            "/tmp/archos_installer/rootfs"
-        ]
-        
-        for mount_point in mount_points:
-            try:
-                # Check if the directory exists and is mounted
-                if os.path.exists(mount_point):
-                    print(f"Attempting to unmount {mount_point}...")
-                    result = subprocess.run(
-                        ["sudo", "umount", "-R", mount_point], 
-                        capture_output=True, 
-                        text=True, 
-                        timeout=10
-                    )
-                    
-                    if result.returncode == 0:
-                        print(f"Successfully unmounted {mount_point}")
-                    else:
-                        print(f"Failed to unmount {mount_point}: {result.stderr}")
-                        # Try a lazy unmount as fallback
-                        try:
-                            fallback_result = subprocess.run(
-                                ["sudo", "umount", "-l", mount_point], 
-                                capture_output=True, 
-                                text=True, 
-                                timeout=5
-                            )
-                            if fallback_result.returncode == 0:
-                                print(f"Successfully lazy-unmounted {mount_point}")
-                            else:
-                                print(f"Lazy unmount also failed for {mount_point}: {fallback_result.stderr}")
-                        except Exception as e:
-                            print(f"Exception during lazy unmount of {mount_point}: {e}")
-                else:
-                    print(f"Mount point {mount_point} does not exist, skipping...")
-                    
-            except subprocess.TimeoutExpired:
-                print(f"Timeout while trying to unmount {mount_point}")
-            except Exception as e:
-                print(f"Exception while trying to unmount {mount_point}: {e}")
-        
-        print("Unmount operations completed, closing application.")
-        # Return False to allow the window to close
-        return False    
 
 
 class Installer(Adw.Application):
