@@ -1,0 +1,93 @@
+name: Build ISO (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      flavor:
+        description: Desktop flavour to build
+        type: choice
+        required: true
+        default: both
+        options:
+          - xfce
+          - cinnamon
+          - both
+
+permissions:
+  contents: read
+
+env:
+  ISO_MAX_BYTES: 2147483648
+
+jobs:
+  build:
+    name: Build ArchOS ISO
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    container:
+      image: archlinux:latest
+      options: --privileged
+
+    steps:
+      - name: Prepare container
+        run: |
+          set -euo pipefail
+          pacman -Sy --noconfirm archlinux-keyring
+          pacman -Su --noconfirm --needed git ca-certificates
+          pacman -S --noconfirm --needed \
+            archiso shellcheck github-cli python \
+            qemu-base seabios edk2-ovmf
+          pacman -Scc --noconfirm
+          df -h
+
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Resolve flavours
+        id: flavors
+        run: |
+          case "${{ github.event.inputs.flavor }}" in
+            both) printf 'flavors=xfce cinnamon\n' >>"$GITHUB_OUTPUT" ;;
+            *)    printf 'flavors=%s\n' "${{ github.event.inputs.flavor }}" >>"$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Build AUR packages
+        run: |
+          ./scripts/build-aur-repo.sh /tmp/archos-aur-repo /tmp/archos-aur-cache
+
+      - name: Build ISOs
+        env:
+          ARCHOS_AUR_REPO: /tmp/archos-aur-repo
+          FLAVORS: ${{ steps.flavors.outputs.flavors }}
+        run: |
+          set -euo pipefail
+          for flavor in $FLAVORS; do
+            ./scripts/build.sh --flavor "$flavor"
+            # Each ISO is self-contained; remove build intermediates before
+            # building the next flavour.
+            rm -rf -- work
+          done
+
+      - name: List built ISOs
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          isos=(out/archos-*-x86_64.iso)
+          shopt -u nullglob
+          if (( ${#isos[@]} == 0 )); then
+            printf 'No ISO files were built.\n' >&2
+            exit 1
+          fi
+          for iso in "${isos[@]}"; do
+            size="$(stat -c %s "$iso")"
+            printf '%s: %s bytes\n' "$iso" "$size"
+          done
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: archos-isos-${{ github.event.inputs.flavor }}
+          path: |
+            out/archos-*-x86_64.iso
+            out/archos-*-x86_64.iso.sha256
+          retention-days: 14
