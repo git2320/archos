@@ -35,6 +35,7 @@ ROOT_DEVICE=""
 LUKS=0
 LUKS_PASSWORD=""
 LUKS_UUID=""
+LUKS_KERNEL_PARAM=""
 SERIAL_CONSOLE=0
 ONLINE_EXTRAS=""
 FAILURE_SHOWN=0
@@ -638,7 +639,7 @@ copy_tuning_configs() {
 }
 
 configure_system() {
-  local group groups locale_pattern locale_escaped
+  local encryption_hook group groups locale_pattern locale_escaped
 
   # fstab
   if ! genfstab -U "$MNT" >"$MNT/etc/fstab" 2>>"$LOG_FILE"; then
@@ -721,13 +722,26 @@ EOF
   # Garuda-inspired performance settings
   copy_tuning_configs
 
-  # Add the encrypt hook before building the target initramfs so LUKS2 roots
-  # are unlocked at boot.
+  # Add the appropriate encryption hook before building the target initramfs.
+  # Default Arch configurations now use the systemd initramfs, which requires
+  # sd-encrypt and rd.luks.name; the legacy udev initramfs uses encrypt and
+  # cryptdevice.
   if (( LUKS )); then
-    sed -i -E 's/^HOOKS=\((.*)\bblock\b(.*)\)$/HOOKS=(\1block encrypt\2)/' \
-      "$MNT/etc/mkinitcpio.conf" >>"$LOG_FILE" 2>&1 || true
-    grep -qw encrypt "$MNT/etc/mkinitcpio.conf" ||
-      fail "Could not add the encrypt hook to /etc/mkinitcpio.conf"
+    encryption_hook="encrypt"
+    if grep -qE '^HOOKS=\(.*\bsystemd\b' "$MNT/etc/mkinitcpio.conf"; then
+      encryption_hook="sd-encrypt"
+    fi
+    if ! grep -qE "^HOOKS=\(.*\b${encryption_hook}\b" "$MNT/etc/mkinitcpio.conf"; then
+      sed -i -E "s/^HOOKS=\((.*)\bblock\b(.*)\)$/HOOKS=(\1block ${encryption_hook}\2)/" \
+        "$MNT/etc/mkinitcpio.conf" >>"$LOG_FILE" 2>&1 || true
+    fi
+    grep -qw "$encryption_hook" "$MNT/etc/mkinitcpio.conf" ||
+      fail "Could not add the $encryption_hook hook to /etc/mkinitcpio.conf"
+    if [[ "$encryption_hook" == "sd-encrypt" ]]; then
+      LUKS_KERNEL_PARAM="rd.luks.name=$LUKS_UUID=archos_root"
+    else
+      LUKS_KERNEL_PARAM="cryptdevice=UUID=$LUKS_UUID:archos_root"
+    fi
   fi
 
   # Kernel, firmware and initramfs
@@ -774,11 +788,13 @@ install_bootloader() {
       -e 's|^#\?GRUB_DISABLE_OS_PROBER=.*|GRUB_DISABLE_OS_PROBER=false|' \
       "$grub_default"
     if (( LUKS )); then
+      [[ -n "$LUKS_KERNEL_PARAM" ]] ||
+        fail "Missing LUKS kernel parameter for the bootloader."
       if grep -q '^GRUB_CMDLINE_LINUX=' "$grub_default"; then
-        sed -i "s|^GRUB_CMDLINE_LINUX=.*|GRUB_CMDLINE_LINUX=\"cryptdevice=UUID=$LUKS_UUID:archos_root\"|" \
+        sed -i "s|^GRUB_CMDLINE_LINUX=.*|GRUB_CMDLINE_LINUX=\"$LUKS_KERNEL_PARAM\"|" \
           "$grub_default"
       else
-        printf '\nGRUB_CMDLINE_LINUX="cryptdevice=UUID=%s:archos_root"\n' "$LUKS_UUID" \
+        printf '\nGRUB_CMDLINE_LINUX="%s"\n' "$LUKS_KERNEL_PARAM" \
           >>"$grub_default"
       fi
     fi
