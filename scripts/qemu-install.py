@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import base64
 import importlib.util
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -208,7 +210,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--firmware", choices=("bios", "uefi"), required=True)
     parser.add_argument("--disk-image", type=Path, required=True)
     parser.add_argument("--install-config", type=Path, required=True)
+    parser.add_argument("--prepare-script", type=Path, default=None)
     parser.add_argument("--check-script", type=Path, required=True)
+    parser.add_argument("--check-env", action="append", default=[])
     parser.add_argument("--flavor", choices=("xfce", "cinnamon"), required=True)
     parser.add_argument("--username", default="archostest")
     parser.add_argument("--password", default="archostest")
@@ -222,10 +226,25 @@ def main(argv: list[str] | None = None) -> int:
     disk = args.disk_image.resolve()
     install_config = args.install_config.resolve()
     check_script = args.check_script.resolve()
-    for path in (iso, disk, install_config, check_script):
+    prepare_script = args.prepare_script.resolve() if args.prepare_script else None
+    required_paths = [iso, disk, install_config, check_script]
+    if prepare_script is not None:
+        required_paths.append(prepare_script)
+    for path in required_paths:
         if not path.is_file():
             print(f"ERROR: missing file: {path}", file=sys.stderr)
             return 1
+
+    check_env: list[tuple[str, str]] = []
+    for item in args.check_env:
+        if "=" not in item:
+            print(f"ERROR: --check-env expects KEY=VALUE, got: {item}", file=sys.stderr)
+            return 1
+        key, value = item.split("=", 1)
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+            print(f"ERROR: invalid --check-env key: {key}", file=sys.stderr)
+            return 1
+        check_env.append((key, value))
 
     qemu = shutil.which("qemu-system-x86_64")
     if qemu is None:
@@ -247,6 +266,21 @@ def main(argv: list[str] | None = None) -> int:
 
         def do_install(console: SerialConsole, proc: subprocess.Popen[bytes]) -> int:
             login(console, "archos", "archos", args.boot_timeout)
+            if prepare_script is not None:
+                prepare_rc = transfer_and_run(
+                    console,
+                    prepare_script,
+                    "sudo -n bash /tmp/archos-test-payload.sh",
+                    180,
+                    "pre-install disk preparation result",
+                )
+                if prepare_rc != 0:
+                    print(
+                        f"ERROR: pre-install disk preparation failed with status {prepare_rc}",
+                        file=sys.stderr,
+                    )
+                    print(f"Serial log: {install_log}", file=sys.stderr)
+                    return 1
             config_text = base64.b64encode(install_config.read_bytes()).decode("ascii")
             console.send(b"cat >/tmp/archos-install.b64 <<'__ARCHOS_CFG_EOF__'\r")
             for start in range(0, len(config_text), 256):
@@ -324,12 +358,15 @@ def main(argv: list[str] | None = None) -> int:
             console.send(b"stty -echo; printf '__ARCHOS_%s__\\n' READY\r")
             console.wait_for(rb"__ARCHOS_READY__", 60, "installed shell ready marker")
 
-            env = (
-                f"ARCHOS_TEST_USER='{user}' "
-                f"ARCHOS_TEST_PASSWORD='{password}' "
-                f"ARCHOS_TEST_FLAVOR='{args.flavor}' "
-                f"ARCHOS_TEST_LUKS='{1 if args.luks_password else 0}' "
-            )
+            env_parts = [
+                f"ARCHOS_TEST_USER={shlex.quote(user)}",
+                f"ARCHOS_TEST_PASSWORD={shlex.quote(password)}",
+                f"ARCHOS_TEST_FLAVOR={shlex.quote(args.flavor)}",
+                f"ARCHOS_TEST_LUKS={shlex.quote('1' if args.luks_password else '0')}",
+            ]
+            for key, value in check_env:
+                env_parts.append(f"{key}={shlex.quote(value)}")
+            env = " ".join(env_parts) + " "
             rc = transfer_and_run(
                 console,
                 check_script,

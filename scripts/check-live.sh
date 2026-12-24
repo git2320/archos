@@ -82,6 +82,7 @@ for path in \
   /usr/local/bin/archos-trust-launchers \
   /usr/share/archos-installer/installer \
   /usr/share/archos-installer/archos-bridge \
+  /usr/share/archos-installer/custom_partitioning_dialog.py \
   /etc/xdg/autostart/archos-trust-launchers.desktop \
   /usr/share/applications/org.archos.Installer.desktop \
   /etc/archos/packages/target-common.list \
@@ -156,10 +157,13 @@ done
 ok "all shared live packages are installed"
 
 for cmd in \
-  arch-chroot cryptsetup dialog efibootmgr genfstab grub-install lsblk mkfs.ext4 mkfs.fat \
-  mkinitcpio parted partprobe pacstrap pv sudo sync udevadm useradd visudo wipefs; do
+  arch-chroot btrfs chattr cryptsetup dialog efibootmgr fallocate genfstab grub-install lsblk \
+  mkfs.btrfs mkfs.ext4 mkfs.fat mkinitcpio mkswap parted partprobe pacstrap pv readlink sudo \
+  swapoff sync truncate udevadm useradd visudo wipefs; do
   command -v "$cmd" >/dev/null 2>&1 || fail "required live command is missing: $cmd"
 done
+[[ ! -e /usr/share/archos-installer/disk_utility_widget.py ]] ||
+  fail "legacy direct disk-mutating frontend widget is still present"
 if [[ "$FLAVOR" == "xfce" ]]; then
   command -v brave >/dev/null 2>&1 || fail "Brave browser is missing from the Xfce flavour"
   [[ -f /home/archos/.config/mimeapps.list ]] ||

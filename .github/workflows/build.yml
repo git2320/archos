@@ -140,6 +140,18 @@ jobs:
           QEMU_LOG_DIR: out/qemu-install-cinnamon-bios
         run: ./scripts/test-install.sh "$ISO_PATH" cinnamon bios
 
+      - name: Custom partitioning LUKS2 Btrfs create-layout install test (Xfce, UEFI)
+        env:
+          ISO_PATH: ${{ steps.iso.outputs.xfce_path }}
+          QEMU_LOG_DIR: out/qemu-install-xfce-custom-btrfs
+        run: ./scripts/test-install.sh "$ISO_PATH" xfce uefi custom-btrfs
+
+      - name: Custom partitioning existing-partition reuse test (Cinnamon, UEFI)
+        env:
+          ISO_PATH: ${{ steps.iso.outputs.cinnamon_path }}
+          QEMU_LOG_DIR: out/qemu-install-cinnamon-custom-existing
+        run: ./scripts/test-install.sh "$ISO_PATH" cinnamon uefi custom-existing
+
       - name: Upload QEMU logs
         if: always()
         uses: actions/upload-artifact@v7

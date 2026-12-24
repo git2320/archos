@@ -16,6 +16,11 @@ ok() {
 expected_user="${ARCHOS_TEST_USER:-archostest}"
 expected_password="${ARCHOS_TEST_PASSWORD:-archostest}"
 expected_flavor="${ARCHOS_TEST_FLAVOR:-xfce}"
+expected_root_fs="${ARCHOS_TEST_ROOT_FS:-ext4}"
+expected_boot_fs="${ARCHOS_TEST_BOOT_FS:-vfat}"
+expected_layout="${ARCHOS_TEST_LAYOUT:-automatic}"
+expected_disk="${ARCHOS_TEST_DISK:-/dev/vda}"
+keep_marker="${ARCHOS_TEST_KEEP_MARKER:-}"
 luks="${ARCHOS_TEST_LUKS:-0}"
 
 # The installed user has a normal password-protected wheel sudo rule.
@@ -29,10 +34,45 @@ ok "logged in as installed user $expected_user"
 [[ "$(uname -r)" == *zen* ]] || fail "installed kernel is not linux-zen: $(uname -r)"
 ok "linux-zen is running"
 
-for pkg in linux-zen networkmanager zram-generator lightdm; do
+for pkg in linux-zen networkmanager zram-generator lightdm btrfs-progs; do
   pacman -Q "$pkg" >/dev/null 2>&1 || fail "installed package is missing: $pkg"
 done
 ok "core installed packages are present"
+
+actual_root_fs="$(findmnt -no FSTYPE /)"
+[[ "$actual_root_fs" == "$expected_root_fs" ]] ||
+  fail "root filesystem is $actual_root_fs, expected $expected_root_fs"
+ok "root filesystem is $actual_root_fs"
+
+actual_boot_fs="$(findmnt -no FSTYPE /boot)"
+[[ "$actual_boot_fs" == "$expected_boot_fs" ]] ||
+  fail "/boot filesystem is $actual_boot_fs, expected $expected_boot_fs"
+ok "/boot filesystem is $actual_boot_fs"
+
+if [[ "$expected_layout" == custom-* ]]; then
+  [[ "$(as_root lsblk -dno PTTYPE "$expected_disk" | tr -d '[:space:]')" == gpt ]] ||
+    fail "custom UEFI layout does not use a GPT partition table on $expected_disk"
+  esp_guid="c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+  as_root lsblk -no PARTTYPE "$expected_disk" |
+    tr '[:upper:]' '[:lower:]' |
+    sed 's/[[:space:]]//g' |
+    grep -qx "$esp_guid" ||
+    fail "no partition on $expected_disk is marked as an EFI system partition"
+  ok "custom layout has GPT and an EFI system partition flag"
+fi
+
+if [[ -n "$keep_marker" ]]; then
+  as_root test -e "$keep_marker" ||
+    fail "existing data marker was not preserved: $keep_marker"
+  ok "existing partition data was preserved at $keep_marker"
+fi
+
+as_root test -s /swapfile || fail "swap file is missing or empty"
+as_root blkid -p -o value -s TYPE /swapfile | grep -qx swap ||
+  fail "/swapfile does not have a swap signature"
+grep -q '^/swapfile[[:space:]]' /etc/fstab || fail "/swapfile is not listed in /etc/fstab"
+grep -q '^/swapfile[[:space:]]' /proc/swaps || fail "/swapfile swap is not active"
+ok "root swap file is active"
 
 if [[ "$expected_flavor" == "xfce" ]]; then
   pacman -Q gvfs xfce4-session >/dev/null 2>&1 || fail "Xfce or gvfs is missing"
