@@ -491,6 +491,11 @@ copy_shared_from_live() {
         fi
         continue
       fi
+      # The files database can contain further sections after %FILES%, such as
+      # %BACKUP% for packages that ship configuration files.
+      if [[ "$path" == %* ]]; then
+        break
+      fi
       if [[ -z "$path" ]]; then
         continue
       fi
