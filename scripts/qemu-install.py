@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-import re
+import importlib.util
 import shutil
 import subprocess
 import sys
@@ -13,14 +13,23 @@ import tempfile
 import time
 from pathlib import Path
 
-from qemu_smoke import (
-    OVMF_CODE,
-    OVMF_VARS,
-    SerialConsole,
-    connect_serial,
-    kvm_usable,
-    print_tail,
+# qemu-smoke.py uses a hyphen in its filename, so load it explicitly rather
+# than relying on a regular module import.
+_smoke_spec = importlib.util.spec_from_file_location(
+    "qemu_smoke", Path(__file__).with_name("qemu-smoke.py")
 )
+if _smoke_spec is None or _smoke_spec.loader is None:
+    raise ImportError("could not load qemu-smoke.py")
+qemu_smoke = importlib.util.module_from_spec(_smoke_spec)
+sys.modules["qemu_smoke"] = qemu_smoke
+_smoke_spec.loader.exec_module(qemu_smoke)
+
+OVMF_CODE = qemu_smoke.OVMF_CODE
+OVMF_VARS = qemu_smoke.OVMF_VARS
+SerialConsole = qemu_smoke.SerialConsole
+connect_serial = qemu_smoke.connect_serial
+kvm_usable = qemu_smoke.kvm_usable
+print_tail = qemu_smoke.print_tail
 
 
 def transfer_and_run(
@@ -320,7 +329,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Serial log: {boot_log}", file=sys.stderr)
                 return 1
             print(f"Installed system checks passed ({args.flavor}, {args.firmware}).")
-            console.send(b"sudo -n poweroff\r")
+            console.send(
+                f"printf '%s\\n' '{password}' | sudo -S -p '' poweroff\r".encode()
+            )
             try:
                 proc.wait(timeout=60)
             except subprocess.TimeoutExpired:
