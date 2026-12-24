@@ -17,11 +17,16 @@ and Brave browser preinstalled.
   `linexin-repo` for AUR and AppImage support.
 - The GTK installer works completely offline and can optionally install
   online extra packages (`vlc`, `firefox`) when internet is available.
+- Optional LUKS2 root encryption in the GTK installer. UEFI installs keep the
+  ESP unencrypted at `/boot`; BIOS encrypted installs use a separate unencrypted
+  1 GiB `/boot` partition so GRUB can load the kernel before unlocking root.
 - GTK4 graphical installer adapted from Linexin Installer and wired to the
   ArchOS offline backend; desktop launchers are trusted automatically. The
   `dialog` installer remains available as `sudo archos-install`.
 - Target configuration with locale, timezone, hostname, user account, wheel
   `sudo`, NetworkManager, LightDM, and GRUB for both BIOS and UEFI systems.
+- CI additionally performs full encrypted offline installations and boots the
+  installed systems under both UEFI and BIOS.
 - Conservative Garuda Linux-inspired performance tuning:
   - `zram-generator` with zstd
   - `vm.swappiness=133`
@@ -74,3 +79,7 @@ sha256sum -c archos-<flavour>-YYYY.MM.DD-x86_64.iso.sha256
 - The target pacman keyring is initialized during installation so future
   online updates can use the standard Arch repositories once networking is
   available; the offline repository itself is not kept on the target.
+- The installer still erases one selected disk and does not implement LVM,
+  RAID, custom partitioning, or guided dual-boot installation.
+- The Xfce flavour includes `gvfs` so desktop launchers can store trusted
+  checksum metadata.

@@ -19,6 +19,9 @@ offline to disk.
 - **Online or offline:** the GTK installer always works completely offline;
   when internet is available it can optionally install extra applications
   (`vlc`, `firefox`) on the installed system.
+- **LUKS2 encryption:** the GTK installer can encrypt the root filesystem with
+  LUKS2 (on UEFI the ESP stays at `/boot`; on BIOS a separate 1 GiB ext4
+  `/boot` partition is created so GRUB can load the kernel).
 - **Live environment:** automatic login to the flavour's desktop. The Xfce
   flavour uses Manjaro-style panel, Whisker Menu, keyboard shortcuts, and
   theming.
@@ -53,7 +56,8 @@ account and password you choose.
 2. On the live desktop, open **Install ArchOS** (or run
    `sudo archos-install` in a terminal).
 3. Choose Xfce or Cinnamon, select the target disk, and fill in the hostname,
-   user, password, locale, and timezone.
+   user, password, locale, and timezone. Optionally enable **Encrypt root
+   filesystem (LUKS2)** and enter a disk passphrase.
 4. Confirm the summary and wait for the installation to finish. The selected
    disk is erased completely.
 
@@ -100,12 +104,14 @@ The script:
 The QEMU smoke test boots the built ISO, logs in on the serial console as
 `archos`, and checks that:
 
-- the default live session is Xfce via LightDM and Cinnamon is also present,
-- both desktop environments and all shared live packages are installed,
+- the flavour-selected desktop starts via LightDM and the other desktop is
+  absent,
+- all shared live packages are installed and the offline installer commands,
+  manifests, and indexed offline repository are present,
 - the live user has passwordless `sudo` and the live root password is empty,
 - `linux-zen`, zram swap, NetworkManager, and the performance tuning are active,
-- the offline installer commands, package manifests, and indexed offline
-  repository are present and shared packages are not duplicated in the repo.
+- the Xfce installer launcher is trusted by Xfce, and shared packages are not
+  duplicated in the offline repository.
 
 Run it locally on an x86_64 Arch Linux host with the test dependencies:
 
@@ -118,6 +124,18 @@ Pass `bios` or `uefi` after the ISO path to test a single firmware mode. The
 script uses KVM when `/dev/kvm` is usable and falls back to TCG otherwise, and
 writes serial logs to `out/qemu-live-*.log`.
 
+The full installation test boots the ISO, runs `archos-install --config` against
+a blank disk with LUKS2 encryption enabled, reboots the installed disk, unlocks
+the encrypted root, logs in as the newly created user, and runs
+`scripts/check-installed.sh`:
+
+```bash
+sudo ./scripts/test-install.sh out/archos-YYYY.MM.DD-x86_64.iso xfce uefi
+sudo ./scripts/test-install.sh out/archos-YYYY.MM.DD-x86_64.iso cinnamon bios
+```
+
+CI runs both encrypted install tests after the live smoke tests.
+
 ## Releases and CI
 
 The workflow in `.github/workflows/build.yml` runs on pushes to `main`, pull
@@ -128,9 +146,11 @@ requests, manual `workflow_dispatch`, and `v*` tags. It:
 - verifies the SHA-256 checksum and rejects ISOs of 2 GiB or larger,
 - boots both flavours in QEMU with both BIOS and UEFI firmware and runs the
   live smoke checks,
+- performs full encrypted offline installations on UEFI (Xfce) and BIOS
+  (Cinnamon), then boots and checks the installed systems,
 - uploads the ISOs, checksums, and QEMU serial logs as workflow artifacts, and
 - on tag builds, creates or updates the GitHub Release with both ISOs and their
-  checksums attached only after all four boot tests pass.
+  checksums attached only after all boot and installation tests pass.
 
 To publish a release:
 
@@ -163,16 +183,24 @@ scripts/
   build-offline-repo.sh  downloads and indexes the offline target repository
   build.sh               builds the ISO and checksum
   check-live.sh          live-environment smoke checks run inside the VM
-  qemu-smoke.py          boots the ISO over serial and runs the smoke checks
-  test-iso.sh            BIOS/UEFI QEMU test wrapper
+  check-installed.sh     smoke checks run on a booted installed system
+  qemu-smoke.py          boots the ISO over serial and runs the live checks
+  qemu-install.py        performs an offline install in QEMU and boots it
+  test-iso.sh            BIOS/UEFI QEMU live-test wrapper
+  test-install.sh        encrypted offline-install and boot test wrapper
 .github/workflows/       GitHub Actions build, test, and release workflow
 docs/release-notes.md    release notes attached to GitHub Releases
 ```
 
 ## Limitations
 
-- The installer targets a single disk with a straightforward GPT/UEFI or
-  MBR/BIOS layout. It does not configure encryption, LVM, RAID, or dual boot.
+- The installer targets one dedicated disk with a straightforward GPT/UEFI or
+  MBR/BIOS layout, optionally with LUKS2 root encryption. It does not provide
+  custom partitioning, LVM, RAID, or resizing/shrinking of existing partitions.
+- It erases the selected disk completely, so it does not implement guided
+  dual-boot installation. GRUB has os-prober enabled for detecting another OS
+  already present on a different disk, but this is not a tested or supported
+  dual-boot workflow.
 - Installation itself is completely offline. The target pacman keyring is
   initialized during installation so standard Arch repositories can be used
   for online updates once the system has network access.
