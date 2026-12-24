@@ -56,6 +56,36 @@ zram_swap_active() {
 pacman_keyring_ready() {
   sudo -n pacman-key --list-keys 2>/dev/null | grep '^pub' >/dev/null
 }
+installer_opens() {
+  local session_process session_pid session_env
+  local display xauthority runtime_dir dbus_address log status
+  local -a launch_env
+  if [[ "$FLAVOR" == "xfce" ]]; then
+    session_process="xfce4-session"
+  else
+    session_process="cinnamon"
+  fi
+  session_pid="$(pgrep -o -u archos -x "$session_process" || true)"
+  [[ -n "$session_pid" ]] || return 1
+  session_env="$(sudo -n cat "/proc/$session_pid/environ" | tr '\0' '\n')" || return 1
+  display="$(printf '%s\n' "$session_env" | sed -n 's/^DISPLAY=//p')"
+  xauthority="$(printf '%s\n' "$session_env" | sed -n 's/^XAUTHORITY=//p')"
+  runtime_dir="$(printf '%s\n' "$session_env" | sed -n 's/^XDG_RUNTIME_DIR=//p')"
+  dbus_address="$(printf '%s\n' "$session_env" | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p')"
+  [[ -n "$display" ]] || display=":0"
+  launch_env=("DISPLAY=$display")
+  [[ -z "$xauthority" ]] || launch_env+=("XAUTHORITY=$xauthority")
+  [[ -z "$runtime_dir" ]] || launch_env+=("XDG_RUNTIME_DIR=$runtime_dir")
+  [[ -z "$dbus_address" ]] || launch_env+=("DBUS_SESSION_BUS_ADDRESS=$dbus_address")
+  log="/tmp/archos-installer-launch.log"
+  status=0
+  env "${launch_env[@]}" timeout 6 /usr/share/archos-installer/installer >"$log" 2>&1 || status=$?
+  if [[ "$status" -eq 124 ]] && ! grep -q 'Traceback' "$log"; then
+    return 0
+  fi
+  cat "$log" >&2 || true
+  return 1
+}
 
 [[ "$(id -un)" == "archos" ]] || fail "expected live user archos, got $(id -un)"
 ok "logged in as archos"
@@ -249,5 +279,8 @@ if ! launcher_trusted; then
   fail "desktop installer launcher is trusted"
 fi
 ok "desktop installer launcher is trusted"
+
+installer_opens || fail "GTK installer failed to open"
+ok "GTK installer opens without crashing"
 
 ok "all live smoke checks passed"
