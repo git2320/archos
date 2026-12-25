@@ -17,6 +17,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: internet-archive-${{ github.event.inputs.archive_identifier || github.event.inputs.release_tag || (github.ref_type == 'branch' && github.ref_name == 'main' && github.sha) || github.ref_name }}
+  cancel-in-progress: false
+
 env:
   FLAVORS: xfce cinnamon
 
@@ -24,7 +28,7 @@ jobs:
   build:
     name: Build and test ArchOS ISOs
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 240
     container:
       image: archlinux:latest
       options: --privileged
@@ -36,7 +40,7 @@ jobs:
           pacman -Sy --noconfirm archlinux-keyring
           pacman -Su --noconfirm --needed git ca-certificates
           pacman -S --noconfirm --needed \
-            archiso shellcheck github-cli python python-internetarchive \
+            archiso shellcheck github-cli python python-internetarchive curl \
             qemu-base seabios edk2-ovmf
           pacman -Scc --noconfirm
           df -h
@@ -181,6 +185,8 @@ jobs:
           IA_ACCESS_KEY_ID: ${{ secrets.IA_ACCESS_KEY_ID || secrets.IA_ACCESS_KEY }}
           IA_SECRET_ACCESS_KEY: ${{ secrets.IA_SECRET_ACCESS_KEY || secrets.IA_SECRET_KEY }}
           ARCHIVE_IDENTIFIER: ${{ github.event.inputs.archive_identifier }}
+          IA_QUEUE_WAIT_SECONDS: 3600
+          IA_UPLOAD_ATTEMPTS: 4
         run: |
           set -Eeuo pipefail
           if [[ -z "${IA_ACCESS_KEY_ID:-}" || -z "${IA_SECRET_ACCESS_KEY:-}" ]]; then

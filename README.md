@@ -253,6 +253,10 @@ Internet Archive using the same repository secrets, and creates or updates a
 GitHub Release with the Internet Archive download link. It requires
 `IA_ACCESS_KEY_ID` and `IA_SECRET_ACCESS_KEY` (or the `IA_ACCESS_KEY` and
 `IA_SECRET_KEY` aliases); it fails rather than publishing without credentials.
+The upload helper polls the Internet Archive queue limit before uploading each
+file, uploads files sequentially, and retries with backoff when the archive
+reports `503 SlowDown`; workflow concurrency groups prevent two runs from
+uploading the same target at once.
 The optional `archive_identifier` input selects the destination item, and the
 optional `release_tag` input selects the Git tag; otherwise the tag is derived
 from the checked-out tag or a generated `vYYYY.MM.DD-<run number>` tag.
