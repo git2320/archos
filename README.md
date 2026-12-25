@@ -8,11 +8,10 @@ offline to disk.
 ## Highlights
 
 - **Two flavours:** `archos-xfce` and `archos-cinnamon` ISOs, each containing
-  only its own desktop packages and offline repository. This leaves room in the
-  2 GiB ISO limit for additional default applications.
-- **Default browser (Xfce flavour):** Brave (`brave-bin` from the AUR) is
-  preinstalled and set as the default browser. Keeping it on the Xfce flavour
-  keeps the Cinnamon ISO below the 2 GiB limit.
+  only its own desktop packages and offline repository.
+- **Default browser (both flavours):** Brave (`brave-bin` from the AUR) is
+  preinstalled and set as the default browser in the live environment and on
+  installed systems.
 - **Extra tools from Petexy's linexin-repo:** `paru` (AUR helper),
   `appimagelauncher`, and `libpng12` are built into the local package
   repository and reused by the offline installer.
@@ -45,16 +44,18 @@ offline to disk.
   FIN timeout, console log level, NMI watchdog, file descriptor limits, and
   zswap disabled).
 - **Hardware and connectivity support:** the kernel's default `linux-firmware`
-  set, NetworkManager/wpa_supplicant, BlueZ, ModemManager and
-  `usb_modeswitch` for WWAN/USB modems, `usbutils`/`pciutils`,
-  exFAT/NTFS/FUSE storage tools, Thunderbolt and power-profile support, and
-  Sound Open Firmware. A boot and hotplug helper (`archos-wifi-recover`)
-  retries Realtek USB Wi-Fi adapters when the `rtl8xxxu` driver's first
-  firmware probe fails with `-EAGAIN` ("Firmware failed to start").
-- **Small image:** `linux-zen`, all `linux-firmware` packages, hardware
-  support packages, and the largest shared/desktop packages are copied from
-  the live root filesystem by the installer instead of being duplicated in the
-  offline repository.
+  set plus Marvell and Qualcomm firmware, NetworkManager/wpa_supplicant, BlueZ
+  with the Blueman applet, ModemManager and `usb_modeswitch` for WWAN/USB
+  modems, `usbutils`/`pciutils`, exFAT/NTFS/F2FS/XFS/UDF/JFS/LVM/RAID tools,
+  Sound Open Firmware and ALSA firmware, and common Intel/AMD Vulkan and
+  VA-API drivers. A boot and hotplug helper (`archos-wifi-recover`) retries
+  Realtek USB Wi-Fi adapters when the `rtl8xxxu` driver's first firmware probe
+  fails with `-EAGAIN` ("Firmware failed to start").
+- **Small installer repository:** `linux-zen`, all `linux-firmware` packages,
+  hardware support packages, and the largest shared/desktop packages are
+  copied from the live root filesystem by the installer instead of being
+  duplicated in the offline repository. ISOs are published to the Internet
+  Archive without GitHub's 2 GiB release-asset limit.
 
 ## Live credentials
 
@@ -216,15 +217,27 @@ requests, manual `workflow_dispatch`, and `v*` tags. It:
 
 - runs ShellCheck and validates the test scripts,
 - builds the ISO in a privileged `archlinux:latest` container with `archiso`,
-- verifies the SHA-256 checksum and rejects ISOs of 2 GiB or larger,
+- verifies the SHA-256 checksum,
 - boots both flavours in QEMU with both BIOS and UEFI firmware and runs the
   live smoke checks,
 - performs full encrypted offline installations on UEFI (Xfce) and BIOS
   (Cinnamon), plus custom create-layout (Btrfs) and existing-partition reuse
   installations on UEFI, then boots and checks the installed systems,
-- uploads the ISOs, checksums, and QEMU serial logs as workflow artifacts, and
-- on tag builds, creates or updates the GitHub Release with both ISOs and their
-  checksums attached only after all boot and installation tests pass.
+- uploads the ISOs, checksums, and QEMU serial logs as workflow artifacts,
+- uploads both ISOs and checksums to the Internet Archive after all tests pass
+  (on pushes to `main`, `workflow_dispatch`, and `v*` tags), and
+- on tag builds, creates or updates the GitHub Release with release notes and
+  the Internet Archive download link only after all tests and the upload pass.
+
+Internet Archive uploads require repository secrets `IA_ACCESS_KEY_ID` and
+`IA_SECRET_ACCESS_KEY` from <https://archive.org/account/s3.php>. The aliases
+`IA_ACCESS_KEY` and `IA_SECRET_KEY` are also accepted. Without credentials,
+non-tag builds skip the upload; tag builds fail rather than publishing a
+release without ISO downloads. On `workflow_dispatch`, an optional
+`archive_identifier` input selects the destination item; otherwise the
+identifier is derived from the Git tag, `main` commit, or run number. Items
+are uploaded to the Internet Archive's Community Software collection with
+`software` media type and MIT license metadata.
 
 To publish a release:
 
@@ -263,6 +276,7 @@ scripts/
   qemu-install.py        performs an offline install in QEMU and boots it
   test-iso.sh            BIOS/UEFI QEMU live-test wrapper
   test-install.sh        offline-install and boot test wrapper (automatic and custom layouts)
+  upload-internet-archive.sh  uploads ISOs and checksums to archive.org
 .github/workflows/       GitHub Actions build, test, and release workflow
 docs/release-notes.md    release notes attached to GitHub Releases
 ```

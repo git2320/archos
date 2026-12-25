@@ -8,9 +8,9 @@ backend-only disk workflow on top of the existing two-flavour offline ISO.
 - Two minimal Arch Linux live ISOs built with `archiso`, using `linux-zen`:
   - `archos-xfce-*.iso` — Xfce live session with Manjaro-style panel, Whisker
     Menu, shortcuts, and theming, plus Brave as the default browser.
-  - `archos-cinnamon-*.iso` — Cinnamon live session.
-  - Each flavour installs only its own desktop and offline package repository,
-    leaving room for additional default applications under the 2 GiB limit.
+  - `archos-cinnamon-*.iso` — Cinnamon live session, also with Brave as the
+    default browser.
+  - Each flavour installs only its own desktop and offline package repository.
 - `paru`, `appimagelauncher`, and `libpng12` are included from Petexy's
   `linexin-repo` for AUR and AppImage support.
 - The GTK installer works completely offline and can optionally install
@@ -43,11 +43,13 @@ backend-only disk workflow on top of the existing two-flavour offline ISO.
 - `btrfs-progs` is installed on the target and included in the live image and
   offline repository.
 - **Hardware support:** the live image and installed target include the default
-  `linux-firmware` packages, BlueZ, ModemManager with `usb_modeswitch`,
-  `usbutils`, exFAT/NTFS/FUSE and RAID tools, Thunderbolt and power-profile
-  support, and Sound Open Firmware. Bluetooth and ModemManager services are
-  enabled, and `archos-wifi-recover` retries Realtek USB Wi-Fi adapters whose
-  first `rtl8xxxu` firmware probe fails with `-EAGAIN`.
+  `linux-firmware` packages plus Marvell and Qualcomm firmware, BlueZ with
+  Blueman, ModemManager with `usb_modeswitch`, `usbutils`, exFAT/NTFS/F2FS/XFS/
+  UDF/JFS/LVM/RAID tools, Thunderbolt and power-profile support, Sound Open
+  Firmware and ALSA firmware, and common Intel/AMD Vulkan and VA-API drivers.
+  Bluetooth and ModemManager services are enabled, and `archos-wifi-recover`
+  retries Realtek USB Wi-Fi adapters whose first `rtl8xxxu` firmware probe
+  fails with `-EAGAIN`.
 - Optional LUKS2 root encryption, target configuration with locale, timezone,
   hostname, user account, wheel `sudo`, NetworkManager, LightDM, and GRUB for
   both BIOS and UEFI systems.
@@ -89,6 +91,9 @@ installs the flavour's desktop environment.
 
 ## Downloads
 
+ISOs and checksums are published to the Internet Archive because GitHub release
+assets are capped at 2 GiB per file:
+
 - `archos-xfce-YYYY.MM.DD-x86_64.iso` (+ `.sha256`)
 - `archos-cinnamon-YYYY.MM.DD-x86_64.iso` (+ `.sha256`)
 
@@ -103,8 +108,8 @@ sha256sum -c archos-<flavour>-YYYY.MM.DD-x86_64.iso.sha256
 - `linux-zen`, all `linux-firmware` packages, Brave, and the largest shared
   packages are reused from the live root filesystem by the installer rather
   than duplicated in the offline repository.
-- ISO size is checked during CI and must remain below 2 GiB (GitHub release
-  asset limit).
+- ISOs are uploaded to the Internet Archive after CI tests pass, removing the
+  former 2 GiB GitHub release asset limit.
 - The target pacman keyring is initialized during installation so future
   online updates can use the standard Arch repositories once networking is
   available; the offline repository itself is not kept on the target.
