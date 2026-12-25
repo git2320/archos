@@ -994,15 +994,51 @@ format_custom_filesystem() {
       fail "Unsupported custom filesystem: $fs"
       ;;
   esac
+  # Make freshly written filesystem metadata visible before mounting. The
+  # kernel can otherwise reject an immediate mount of a just-created FAT
+  # filesystem on slow or emulated block devices.
+  run_logged sync || true
+  run_logged udevadm settle --timeout=15 || true
 }
 
 mount_custom_filesystem() {
-  local dev="$1" fs="$2" target="$3"
-  if [[ "$fs" == "btrfs" ]]; then
-    run_logged mount -t btrfs -o compress=zstd,noatime "$dev" "$target"
-  else
-    run_logged mount "$dev" "$target"
-  fi
+  local dev="$1" fs="$2" target="$3" attempt
+  local -a mount_cmd
+
+  case "$fs" in
+    btrfs)
+      # shellcheck disable=SC2054 # Mount options are comma-separated.
+      mount_cmd=(mount -t btrfs -o compress=zstd,noatime "$dev" "$target")
+      ;;
+    ext4)
+      mount_cmd=(mount -t ext4 "$dev" "$target")
+      ;;
+    vfat)
+      mount_cmd=(mount -t vfat "$dev" "$target")
+      ;;
+    *)
+      log "ERROR: Unsupported custom filesystem: $fs"
+      return 1
+      ;;
+  esac
+
+  for attempt in 1 2 3; do
+    if run_logged "${mount_cmd[@]}"; then
+      return 0
+    fi
+    if (( attempt < 3 )); then
+      log "Retrying mount of $dev on $target after attempt $attempt failed."
+      run_logged sync || true
+      run_logged udevadm settle --timeout=15 || true
+      sleep 1
+    fi
+  done
+
+  log "Mount diagnostics for $dev -> $target:"
+  log "blkid: $(blkid "$dev" 2>&1 || true)"
+  log "lsblk: $(lsblk -f "$dev" 2>&1 || true)"
+  log "dmesg: $(dmesg 2>&1 | tail -n 20 || true)"
+  return 1
 }
 
 mountpoint_depth() {
