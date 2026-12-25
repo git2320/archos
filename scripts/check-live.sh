@@ -235,17 +235,17 @@ shopt -u nullglob
 (( ${#repo_packages[@]} > 100 )) ||
   fail "offline repository contains too few packages: ${#repo_packages[@]}"
 for package_file in "${repo_packages[@]}"; do
-  package_name="${package_file##*/}"
+  package_name="$(pacman -Qp "$package_file" 2>/dev/null | awk 'NR == 1 { print $1 }')"
+  [[ -n "$package_name" ]] ||
+    fail "cannot read package name from offline repository file: $package_file"
   case "$package_name" in
     linux-firmware-*)
       fail "shared firmware package is duplicated in the offline repository: $package_name"
       ;;
   esac
-  for shared_pkg in "${!shared_packages[@]}"; do
-    if [[ "$package_name" == "$shared_pkg-"* ]]; then
-      fail "shared package is duplicated in the offline repository: $package_name"
-    fi
-  done
+  if [[ -n "${shared_packages[$package_name]:-}" ]]; then
+    fail "shared package is duplicated in the offline repository: $package_name"
+  fi
 done
 ok "offline repository is populated without shared-package duplicates"
 
