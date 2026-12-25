@@ -246,6 +246,17 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
+The manual `.github/workflows/build-iso.yml` workflow builds only the
+requested flavour(s) without running the ISO tests. It installs the
+`python-internetarchive` CLI, uploads the built ISOs and checksums to the
+Internet Archive using the same repository secrets, and creates or updates a
+GitHub Release with the Internet Archive download link. It requires
+`IA_ACCESS_KEY_ID` and `IA_SECRET_ACCESS_KEY` (or the `IA_ACCESS_KEY` and
+`IA_SECRET_KEY` aliases); it fails rather than publishing without credentials.
+The optional `archive_identifier` input selects the destination item, and the
+optional `release_tag` input selects the Git tag; otherwise the tag is derived
+from the checked-out tag or a generated `vYYYY.MM.DD-<run number>` tag.
+
 ## Verifying a release
 
 ```bash

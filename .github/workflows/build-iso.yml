@@ -12,9 +12,19 @@ on:
           - xfce
           - cinnamon
           - both
+      archive_identifier:
+        description: Optional Internet Archive item identifier
+        type: string
+        required: false
+      release_tag:
+        description: >-
+          Git tag for the GitHub Release (defaults to the checked-out tag or
+          vYYYY.MM.DD-<run number>)
+        type: string
+        required: false
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -32,7 +42,7 @@ jobs:
           pacman -Sy --noconfirm archlinux-keyring
           pacman -Su --noconfirm --needed git ca-certificates
           pacman -S --noconfirm --needed \
-            archiso shellcheck github-cli python \
+            archiso shellcheck github-cli python python-internetarchive \
             qemu-base seabios edk2-ovmf
           pacman -Scc --noconfirm
           df -h
@@ -88,3 +98,103 @@ jobs:
             out/archos-*-x86_64.iso
             out/archos-*-x86_64.iso.sha256
           retention-days: 14
+
+      - name: Upload ISOs to Internet Archive
+        id: internet_archive
+        env:
+          IA_ACCESS_KEY_ID: ${{ secrets.IA_ACCESS_KEY_ID || secrets.IA_ACCESS_KEY }}
+          IA_SECRET_ACCESS_KEY: ${{ secrets.IA_SECRET_ACCESS_KEY || secrets.IA_SECRET_KEY }}
+          ARCHIVE_IDENTIFIER: ${{ github.event.inputs.archive_identifier }}
+          RELEASE_TAG: ${{ github.event.inputs.release_tag }}
+          FLAVORS: ${{ steps.flavors.outputs.flavors }}
+        run: |
+          set -Eeuo pipefail
+          if [[ -z "${IA_ACCESS_KEY_ID:-}" || -z "${IA_SECRET_ACCESS_KEY:-}" ]]; then
+            printf 'Internet Archive credentials are required to publish a manual release.\n' >&2
+            exit 1
+          fi
+
+          if [[ -n "${ARCHIVE_IDENTIFIER:-}" ]]; then
+            identifier="$ARCHIVE_IDENTIFIER"
+            title="ArchOS ${ARCHIVE_IDENTIFIER#archos-}"
+          elif [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            identifier="archos-${GITHUB_REF_NAME}"
+            title="ArchOS ${GITHUB_REF_NAME}"
+          elif [[ -n "${RELEASE_TAG:-}" ]]; then
+            identifier="archos-${RELEASE_TAG}"
+            title="ArchOS ${RELEASE_TAG}"
+          elif [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+            identifier="archos-main-${GITHUB_SHA:0:7}"
+            title="ArchOS main ${GITHUB_SHA:0:7}"
+          else
+            identifier="archos-build-${GITHUB_RUN_NUMBER}"
+            title="ArchOS build ${GITHUB_RUN_NUMBER}"
+          fi
+          identifier="$(printf '%s' "$identifier" | tr '[:upper:]' '[:lower:]' | tr '/ ' '--' | tr -cd 'a-z0-9._-')"
+          if [[ ! "$identifier" =~ ^[a-z0-9][a-z0-9._-]{2,99}$ ]]; then
+            printf 'Could not determine a valid Internet Archive identifier: %s\n' \
+              "$identifier" >&2
+            exit 1
+          fi
+
+          flavor_count=0
+          for _ in $FLAVORS; do
+            flavor_count=$((flavor_count + 1))
+          done
+          expected=$((flavor_count * 2))
+          shopt -s nullglob
+          files=(out/archos-*-x86_64.iso out/archos-*-x86_64.iso.sha256)
+          shopt -u nullglob
+          if (( ${#files[@]} != expected )); then
+            printf 'Expected %d files to upload (%d ISO(s) + checksums), found %d.\n' \
+              "$expected" "$flavor_count" "${#files[@]}" >&2
+            exit 1
+          fi
+          ./scripts/upload-internet-archive.sh "$identifier" "$title" "${files[@]}"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IA_IDENTIFIER: ${{ steps.internet_archive.outputs.identifier }}
+          RELEASE_TAG: ${{ github.event.inputs.release_tag }}
+          FLAVORS: ${{ steps.flavors.outputs.flavors }}
+        run: |
+          set -Eeuo pipefail
+          repo="$GITHUB_REPOSITORY"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            tag="$GITHUB_REF_NAME"
+          elif [[ -n "${RELEASE_TAG:-}" ]]; then
+            tag="$RELEASE_TAG"
+          else
+            tag="v$(date -u +%Y.%m.%d)-${GITHUB_RUN_NUMBER}"
+          fi
+
+          # The build runs as root inside the archlinux container while the
+          # workspace checkout may be owned by another uid, which makes the
+          # GitHub CLI refuse to inspect the local git repository.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+          notes="$(mktemp)"
+          trap 'rm -f "$notes"' EXIT
+          cp docs/release-notes.md "$notes"
+          {
+            printf '\n## Internet Archive downloads\n\n'
+            printf 'ISOs and SHA-256 checksums (%s): https://archive.org/details/%s\n' \
+              "${FLAVORS// /, }" "$IA_IDENTIFIER"
+            printf '\nBuilt manually: %s/%s/actions/runs/%s\n' \
+              "$GITHUB_SERVER_URL" "$repo" "$GITHUB_RUN_ID"
+          } >>"$notes"
+
+          if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+            gh release edit "$tag" \
+              --title "ArchOS $tag" \
+              --notes-file "$notes" \
+              --repo "$repo"
+          else
+            gh release create "$tag" \
+              --title "ArchOS $tag" \
+              --notes-file "$notes" \
+              --target "$GITHUB_SHA" \
+              --latest \
+              --repo "$repo"
+          fi
