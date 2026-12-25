@@ -45,13 +45,12 @@ offline to disk.
   FIN timeout, console log level, NMI watchdog, file descriptor limits, and
   zswap disabled).
 - **Hardware and connectivity support:** the kernel's default `linux-firmware`
-  set, NetworkManager/wpa_supplicant, BlueZ with the Blueman applet,
-  ModemManager and `usb_modeswitch` for WWAN/USB modems, `usbutils`/`pciutils`,
-  exFAT/NTFS/F2FS/XFS/UDF/JFS/LVM/RAID tools, Sound Open Firmware and ALSA
-  firmware, and common Intel/AMD Vulkan and VA-API drivers. A boot and hotplug
-  helper (`archos-wifi-recover`) retries Realtek USB Wi-Fi adapters when the
-  `rtl8xxxu` driver's first firmware probe fails with `-EAGAIN`
-  ("Firmware failed to start").
+  set, NetworkManager/wpa_supplicant, BlueZ, ModemManager and
+  `usb_modeswitch` for WWAN/USB modems, `usbutils`/`pciutils`,
+  exFAT/NTFS/FUSE storage tools, Thunderbolt and power-profile support, and
+  Sound Open Firmware. A boot and hotplug helper (`archos-wifi-recover`)
+  retries Realtek USB Wi-Fi adapters when the `rtl8xxxu` driver's first
+  firmware probe fails with `-EAGAIN` ("Firmware failed to start").
 - **Small image:** `linux-zen`, all `linux-firmware` packages, hardware
   support packages, and the largest shared/desktop packages are copied from
   the live root filesystem by the installer instead of being duplicated in the

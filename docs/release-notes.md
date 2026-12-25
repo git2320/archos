@@ -43,10 +43,9 @@ backend-only disk workflow on top of the existing two-flavour offline ISO.
 - `btrfs-progs` is installed on the target and included in the live image and
   offline repository.
 - **Hardware support:** the live image and installed target include the default
-  `linux-firmware` packages, BlueZ/Blueman, ModemManager with `usb_modeswitch`,
-  `usbutils`, exFAT/NTFS/F2FS/XFS/UDF/JFS/LVM/RAID tools, Thunderbolt and
-  power-profile support, Sound Open Firmware/ALSA firmware, and common
-  Intel/AMD Vulkan and VA-API drivers. Bluetooth and ModemManager services are
+  `linux-firmware` packages, BlueZ, ModemManager with `usb_modeswitch`,
+  `usbutils`, exFAT/NTFS/FUSE and RAID tools, Thunderbolt and power-profile
+  support, and Sound Open Firmware. Bluetooth and ModemManager services are
   enabled, and `archos-wifi-recover` retries Realtek USB Wi-Fi adapters whose
   first `rtl8xxxu` firmware probe fails with `-EAGAIN`.
 - Optional LUKS2 root encryption, target configuration with locale, timezone,

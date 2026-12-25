@@ -166,10 +166,9 @@ live_packages=(
   gtk4 libadwaita python-cairo python-gobject
   paru appimagelauncher libpng12
   networkmanager zram-generator
-  blueman bluez bluez-utils modemmanager usb_modeswitch usbutils
-  exfatprogs ntfs-3g f2fs-tools xfsprogs udftools jfsutils mdadm lvm2
-  bolt power-profiles-daemon sof-firmware alsa-firmware
-  vulkan-intel vulkan-radeon intel-media-driver xf86-video-amdgpu
+  bluez bluez-utils modemmanager usb_modeswitch usbutils
+  exfatprogs ntfs-3g fuse2 mdadm
+  bolt power-profiles-daemon sof-firmware
   linux-firmware-realtek
 )
 if [[ "$FLAVOR" == "xfce" ]]; then
@@ -218,8 +217,7 @@ done
 [[ ! -e /usr/share/archos-installer/disk_utility_widget.py ]] ||
   fail "legacy direct disk-mutating frontend widget is still present"
 for cmd in \
-  blueman-manager bluetoothctl boltctl iw lsusb lspci lvm mdadm \
-  mkfs.exfat mkfs.f2fs mkfs.xfs mmcli ntfs-3g usb_modeswitch xfs_repair; do
+  bluetoothctl boltctl iw lsusb lspci mdadm mkfs.exfat mmcli ntfs-3g usb_modeswitch; do
   command -v "$cmd" >/dev/null 2>&1 || fail "required hardware tool is missing: $cmd"
 done
 bash -n /usr/local/bin/archos-wifi-recover ||

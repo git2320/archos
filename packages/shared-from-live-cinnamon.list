@@ -21,6 +21,3 @@ librice
 libxslt
 woff2
 xdg-dbus-proxy
-# Vulkan dependency not in the Cinnamon target closure but needed by the
-# shared graphics drivers copied from the live image.
-libdisplay-info

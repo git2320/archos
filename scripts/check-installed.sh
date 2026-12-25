@@ -40,18 +40,16 @@ done
 ok "core installed packages are present"
 
 hardware_packages=(
-  blueman bluez bluez-utils modemmanager usb_modeswitch usbutils
-  exfatprogs ntfs-3g f2fs-tools xfsprogs udftools jfsutils mdadm lvm2
-  bolt power-profiles-daemon sof-firmware alsa-firmware
-  vulkan-intel vulkan-radeon intel-media-driver xf86-video-amdgpu
+  bluez bluez-utils modemmanager usb_modeswitch usbutils
+  exfatprogs ntfs-3g fuse2 mdadm
+  bolt power-profiles-daemon sof-firmware
   linux-firmware-realtek
 )
 for pkg in "${hardware_packages[@]}"; do
   pacman -Q "$pkg" >/dev/null 2>&1 || fail "installed hardware package is missing: $pkg"
 done
 for cmd in \
-  blueman-manager bluetoothctl boltctl iw lsusb lspci lvm mdadm \
-  mkfs.exfat mkfs.f2fs mkfs.xfs mmcli ntfs-3g usb_modeswitch xfs_repair; do
+  bluetoothctl boltctl iw lsusb lspci mdadm mkfs.exfat mmcli ntfs-3g usb_modeswitch; do
   command -v "$cmd" >/dev/null 2>&1 || fail "installed hardware tool is missing: $cmd"
 done
 as_root test -x /usr/local/bin/archos-wifi-recover ||
@@ -70,7 +68,7 @@ systemctl is-active --quiet ModemManager.service ||
   fail "archos-wifi-recover.service failed on the installed system"
 as_root /usr/local/bin/archos-wifi-recover >/dev/null ||
   fail "archos-wifi-recover helper failed on the installed system"
-ok "connectivity, audio, storage and graphics hardware support is present"
+ok "connectivity, audio and storage hardware support is present"
 
 actual_root_fs="$(findmnt -no FSTYPE /)"
 [[ "$actual_root_fs" == "$expected_root_fs" ]] ||
