@@ -8,28 +8,48 @@ llvm-libs
 libedit
 linux-zen
 linux-firmware
-# Prebuilt packages from Petexy's linexin-repo, reused on installed targets.
+linux-firmware-marvell
+linux-firmware-qcom
+# Prebuilt packages from Petexy's linexin-repo and AUR, reused on targets.
+brave-bin
 paru
 appimagelauncher
 libpng12
-# Connectivity, audio and storage hardware support reused from the live root
-# filesystem: Bluetooth, WWAN modems, USB/PCI inspection tools, exFAT/NTFS/FUSE
-# storage tools, Thunderbolt support, and Sound Open Firmware. The installer
-# copies these packages to the target too.
+# Connectivity, audio, storage and GPU hardware support reused from the live
+# root filesystem: Bluetooth, WWAN modems, USB/PCI inspection tools, extra
+# filesystem tools, LVM/Thunderbolt support, Sound Open Firmware, and common
+# Vulkan/VA-API drivers. The installer copies these packages to the target too.
+alsa-firmware
 bluez
 bluez-utils
 bolt
 exfatprogs
+f2fs-tools
 fuse2
+intel-gmmlib
+intel-media-driver
+jfsutils
+libaio
+libinih
 libmbim
 libntfs-3g
 libqmi
 libqrtr-glib
+liburcu
+lvm2
 modemmanager
 ntfs-3g
 power-profiles-daemon
 ppp
 sof-firmware
 tcl
+thin-provisioning-tools
+udftools
 usb_modeswitch
 usbutils
+vulkan-intel
+vulkan-mesa-implicit-layers
+vulkan-radeon
+xcb-util-keysyms
+xf86-video-amdgpu
+xfsprogs

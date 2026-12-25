@@ -1,7 +1,5 @@
 # Xfce-only packages reused from the live root filesystem by the offline
-# installer. Brave is built from the AUR into the Xfce ISO; keeping it out of
-# the Cinnamon ISO leaves that flavour below the 2 GiB release asset limit.
-brave-bin
+# installer.
 # Accelerated graphics dependencies present in the Xfce target closure only
 # through the live image's other shared packages.
 libva

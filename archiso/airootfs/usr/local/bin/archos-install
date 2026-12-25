@@ -1372,6 +1372,7 @@ copy_tuning_configs() {
     etc/tmpfiles.d/90-archos-disable-zswap.conf
     etc/systemd/system/archos-wifi-recover.service
     etc/udev/rules.d/80-archos-wifi-recover.rules
+    etc/skel/.config/mimeapps.list
     usr/local/bin/archos-wifi-recover
   )
 
@@ -1384,6 +1385,17 @@ copy_tuning_configs() {
       fail "Could not copy tuning file /$rel to the target."
     fi
   done
+
+  local user_config_dir="$MNT/home/$USERNAME_VALUE/.config"
+  if ! mkdir -p "$user_config_dir" ||
+     ! cp -a /etc/skel/.config/mimeapps.list \
+       "$user_config_dir/mimeapps.list" >>"$LOG_FILE" 2>&1; then
+    fail "Could not install the default browser configuration for $USERNAME_VALUE."
+  fi
+  if ! run_logged arch-chroot "$MNT" chown -R "$USERNAME_VALUE:$USERNAME_VALUE" \
+    "/home/$USERNAME_VALUE/.config"; then
+    fail "Could not set ownership for the default browser configuration."
+  fi
 }
 
 create_swap_file() {

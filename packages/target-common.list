@@ -1,6 +1,7 @@
 # Packages installed on every ArchOS target, in both the live image and the
 # offline repository. Kernel and firmware packages live in shared-from-live.list.
 base
+blueman
 btrfs-progs
 cryptsetup
 dosfstools
@@ -9,6 +10,7 @@ efibootmgr
 grub
 intel-ucode
 amd-ucode
+libxss
 mesa
 mkinitcpio
 networkmanager

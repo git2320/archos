@@ -164,12 +164,13 @@ ok "LightDM live autologin is configured for $FLAVOR"
 live_packages=(
   lightdm lightdm-gtk-greeter
   gtk4 libadwaita python-cairo python-gobject
-  paru appimagelauncher libpng12
+  paru appimagelauncher libpng12 libxss
   networkmanager zram-generator
-  bluez bluez-utils modemmanager usb_modeswitch usbutils
-  exfatprogs ntfs-3g fuse2 mdadm
-  bolt power-profiles-daemon sof-firmware
-  linux-firmware-realtek
+  blueman bluez bluez-utils modemmanager usb_modeswitch usbutils
+  exfatprogs ntfs-3g f2fs-tools xfsprogs udftools jfsutils mdadm lvm2
+  bolt power-profiles-daemon sof-firmware alsa-firmware
+  vulkan-intel vulkan-radeon intel-media-driver xf86-video-amdgpu
+  linux-firmware-realtek linux-firmware-marvell linux-firmware-qcom
 )
 if [[ "$FLAVOR" == "xfce" ]]; then
   live_packages+=(
@@ -217,16 +218,16 @@ done
 [[ ! -e /usr/share/archos-installer/disk_utility_widget.py ]] ||
   fail "legacy direct disk-mutating frontend widget is still present"
 for cmd in \
-  bluetoothctl boltctl iw lsusb lspci mdadm mkfs.exfat mmcli ntfs-3g usb_modeswitch; do
+  blueman-manager bluetoothctl boltctl iw lsusb lspci lvm mdadm \
+  mkfs.exfat mkfs.f2fs mkfs.xfs mmcli ntfs-3g usb_modeswitch xfs_repair; do
   command -v "$cmd" >/dev/null 2>&1 || fail "required hardware tool is missing: $cmd"
 done
 bash -n /usr/local/bin/archos-wifi-recover ||
   fail "archos-wifi-recover has a shell syntax error"
-if [[ "$FLAVOR" == "xfce" ]]; then
-  command -v brave >/dev/null 2>&1 || fail "Brave browser is missing from the Xfce flavour"
-  [[ -f /home/archos/.config/mimeapps.list ]] ||
-    fail "default browser configuration is missing"
-fi
+command -v brave >/dev/null 2>&1 || fail "Brave browser is missing from the $FLAVOR flavour"
+grep -qx 'x-scheme-handler/https=brave-browser.desktop' \
+  /home/archos/.config/mimeapps.list ||
+  fail "Brave is not the default browser in the $FLAVOR flavour"
 ok "offline installer commands are available"
 
 shopt -s nullglob

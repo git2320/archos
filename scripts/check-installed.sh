@@ -40,16 +40,18 @@ done
 ok "core installed packages are present"
 
 hardware_packages=(
-  bluez bluez-utils modemmanager usb_modeswitch usbutils
-  exfatprogs ntfs-3g fuse2 mdadm
-  bolt power-profiles-daemon sof-firmware
-  linux-firmware-realtek
+  blueman bluez bluez-utils modemmanager usb_modeswitch usbutils
+  exfatprogs ntfs-3g f2fs-tools xfsprogs udftools jfsutils mdadm lvm2
+  bolt power-profiles-daemon sof-firmware alsa-firmware
+  vulkan-intel vulkan-radeon intel-media-driver xf86-video-amdgpu
+  linux-firmware-realtek linux-firmware-marvell linux-firmware-qcom
 )
 for pkg in "${hardware_packages[@]}"; do
   pacman -Q "$pkg" >/dev/null 2>&1 || fail "installed hardware package is missing: $pkg"
 done
 for cmd in \
-  bluetoothctl boltctl iw lsusb lspci mdadm mkfs.exfat mmcli ntfs-3g usb_modeswitch; do
+  blueman-manager bluetoothctl boltctl iw lsusb lspci lvm mdadm \
+  mkfs.exfat mkfs.f2fs mkfs.xfs mmcli ntfs-3g usb_modeswitch xfs_repair; do
   command -v "$cmd" >/dev/null 2>&1 || fail "installed hardware tool is missing: $cmd"
 done
 as_root test -x /usr/local/bin/archos-wifi-recover ||
@@ -68,7 +70,7 @@ systemctl is-active --quiet ModemManager.service ||
   fail "archos-wifi-recover.service failed on the installed system"
 as_root /usr/local/bin/archos-wifi-recover >/dev/null ||
   fail "archos-wifi-recover helper failed on the installed system"
-ok "connectivity, audio and storage hardware support is present"
+ok "connectivity, audio, storage and graphics hardware support is present"
 
 actual_root_fs="$(findmnt -no FSTYPE /)"
 [[ "$actual_root_fs" == "$expected_root_fs" ]] ||
@@ -109,11 +111,15 @@ ok "root swap file is active"
 if [[ "$expected_flavor" == "xfce" ]]; then
   pacman -Q gvfs xfce4-session >/dev/null 2>&1 || fail "Xfce or gvfs is missing"
   ! pacman -Q cinnamon >/dev/null 2>&1 || fail "Cinnamon should not be installed"
-  pacman -Q brave-bin >/dev/null 2>&1 || fail "Brave is missing from the Xfce target"
 else
   pacman -Q cinnamon >/dev/null 2>&1 || fail "Cinnamon is missing"
   ! pacman -Q xfce4-session >/dev/null 2>&1 || fail "Xfce should not be installed"
 fi
+pacman -Q brave-bin libxss >/dev/null 2>&1 ||
+  fail "Brave or its libxss dependency is missing from the $expected_flavor target"
+grep -qx 'x-scheme-handler/https=brave-browser.desktop' \
+  "/home/$expected_user/.config/mimeapps.list" ||
+  fail "Brave is not the default browser on the installed target"
 ok "only the $expected_flavor desktop is installed"
 
 as_root true || fail "wheel sudo does not work for $expected_user"
