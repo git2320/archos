@@ -34,7 +34,7 @@ jobs:
   build:
     name: Build ArchOS ISO
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 360
     container:
       image: archlinux:latest
       options: --privileged
@@ -111,7 +111,7 @@ jobs:
           ARCHIVE_IDENTIFIER: ${{ github.event.inputs.archive_identifier }}
           RELEASE_TAG: ${{ github.event.inputs.release_tag }}
           FLAVORS: ${{ steps.flavors.outputs.flavors }}
-          IA_QUEUE_WAIT_SECONDS: 3600
+          IA_QUEUE_WAIT_SECONDS: 10800
           IA_UPLOAD_ATTEMPTS: 4
         run: |
           set -Eeuo pipefail

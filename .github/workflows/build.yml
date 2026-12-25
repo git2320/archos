@@ -28,7 +28,7 @@ jobs:
   build:
     name: Build and test ArchOS ISOs
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 360
     container:
       image: archlinux:latest
       options: --privileged
@@ -185,7 +185,7 @@ jobs:
           IA_ACCESS_KEY_ID: ${{ secrets.IA_ACCESS_KEY_ID || secrets.IA_ACCESS_KEY }}
           IA_SECRET_ACCESS_KEY: ${{ secrets.IA_SECRET_ACCESS_KEY || secrets.IA_SECRET_KEY }}
           ARCHIVE_IDENTIFIER: ${{ github.event.inputs.archive_identifier }}
-          IA_QUEUE_WAIT_SECONDS: 3600
+          IA_QUEUE_WAIT_SECONDS: 10800
           IA_UPLOAD_ATTEMPTS: 4
         run: |
           set -Eeuo pipefail
