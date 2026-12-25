@@ -16,9 +16,6 @@ on:
 permissions:
   contents: read
 
-env:
-  ISO_MAX_BYTES: 2147483648
-
 jobs:
   build:
     name: Build ArchOS ISO
